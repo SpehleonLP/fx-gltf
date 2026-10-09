@@ -845,7 +845,7 @@ namespace gltf
         detail::ReadOptionalField("name", json, image.name);
         detail::ReadOptionalField("uri", json, image.uri);
 
-				auto decoded = detail::DecodeUriReference(image.uri);
+		auto decoded = detail::DecodeUriReference(image.uri);
 		if (!decoded)
 		{
 			throw invalid_gltf_document("Malformed percent-encoding in image.uri", image.uri);
@@ -1195,7 +1195,7 @@ namespace gltf
         detail::ReadOptionalField("name", json, buffer.name);
 		detail::ReadOptionalField("uri", json, buffer.uri);
 
-				auto decoded = detail::DecodeUriReference(buffer.uri);
+		auto decoded = detail::DecodeUriReference(buffer.uri);
 		if (!decoded)
 		{
 			throw invalid_gltf_document("Malformed percent-encoding in buffer.uri", buffer.uri);
