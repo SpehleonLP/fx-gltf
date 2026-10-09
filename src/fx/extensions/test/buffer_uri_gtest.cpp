@@ -7,6 +7,11 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace
 {
@@ -112,7 +117,13 @@ TEST(UriReference, SchemesFollowRfc3986)
 TEST(BufferUri, DotDotAndSchemesFollowTheImageRule)
 {
 	namespace fs = std::filesystem;
-	fs::path const root = fs::path(::testing::TempDir()) / "fx_buffer_uri_dotdot";
+	// The pid keeps two processes (two worktrees running the suite at once) off each other's fixture.
+#if defined(_WIN32)
+	long const pid = long(_getpid());
+#else
+	long const pid = long(::getpid());
+#endif
+	fs::path const root = fs::path(::testing::TempDir()) / ("fx_buffer_uri_dotdot_" + std::to_string(pid));
 	std::error_code ec;
 	fs::remove_all(root, ec);
 	fs::create_directories(root / "model", ec);
