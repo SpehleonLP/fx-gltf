@@ -25,29 +25,6 @@
 #endif
 
 
-static std::string decodeURIPercentEncoding(const std::string& encoded) {
-	std::string decoded;
-	std::istringstream iss(encoded);
-	char ch;
-
-	while (iss >> std::noskipws >> ch) {
-		if (ch == '%') {
-			std::string hex;
-			hex.push_back(iss.get());
-			hex.push_back(iss.get());
-			std::istringstream hexStream(hex);
-			int value;
-			hexStream >> std::hex >> value;
-			decoded += static_cast<char>(value);
-		} else {
-			decoded += ch;
-		}
-	}
-
-	return decoded;
-}
-
-
 namespace fx
 {
 namespace base64
@@ -222,10 +199,89 @@ namespace gltf
             return {};
         }
 		
+		std::optional<std::string> PercentDecodeUri(std::string_view uri)
+		{
+			auto const hex = [](char c) -> int {
+				if(c >= '0' && c <= '9') { return c - '0'; }
+				if(c >= 'a' && c <= 'f') { return c - 'a' + 10; }
+				if(c >= 'A' && c <= 'F') { return c - 'A' + 10; }
+				return -1;
+			};
+			std::string out;
+			out.reserve(uri.size());
+			for(size_t i = 0; i < uri.size(); ++i)
+			{
+				if(uri[i] != '%')
+				{
+					out.push_back(uri[i]);
+					continue;
+				}
+				if(i + 2 >= uri.size())
+				{
+					return std::nullopt;
+				}
+				int const hi = hex(uri[i + 1]);
+				int const lo = hex(uri[i + 2]);
+				if(hi < 0 || lo < 0)
+				{
+					return std::nullopt;
+				}
+				out.push_back(char(hi * 16 + lo));
+				i += 2;
+			}
+			return out;
+		}
+
+		bool HasUriScheme(std::string_view reference)
+		{
+			auto const alpha = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+			if(reference.empty() || !alpha(reference[0]))
+			{
+				return false;
+			}
+			for(size_t i = 1; i < reference.size(); ++i)
+			{
+				char const c = reference[i];
+				if(c == ':')
+				{
+					return true;
+				}
+				if(!(alpha(c) || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'))
+				{
+					return false;
+				}
+			}
+			return false;
+		}
+
+		std::optional<std::string> DecodeUriReference(std::string_view raw)
+		{
+			if(HasUriScheme(raw))
+			{
+				auto const isData = raw.size() >= 5 && (raw[0] == 'd' || raw[0] == 'D') && (raw[1] == 'a' || raw[1] == 'A')
+				                 && (raw[2] == 't' || raw[2] == 'T') && (raw[3] == 'a' || raw[3] == 'A') && raw[4] == ':';
+				if(!isData)
+				{
+					return std::string(raw);
+				}
+				return PercentDecodeUri(raw);
+			}
+			// Query and fragment are no part of a local file name; an encoded '?' or '#' is.
+			auto const path = raw.substr(0, raw.find_first_of("?#"));
+			auto decoded = PercentDecodeUri(path);
+			if(decoded && decoded->substr(0, decoded->find('/')).find(':') != std::string::npos)
+			{
+				decoded->insert(0, "./");
+			}
+			return decoded;
+		}
+
 		std::string CreateBufferUriPath(std::string_view const& documentRootPath, std::string_view const& bufferUri)
         {
-			// Prevent sAnimatione forms of path traversal from malicious uri references...
-            if (bufferUri.empty() || bufferUri.find("..") != std::string::npos || bufferUri.front() == '/' || bufferUri.front() == '\\')
+			// A buffer uri is a relative reference, like an image's (RFC 3986): `..` is legal, but an
+			// absolute path or a scheme (the parse already took `data:` out, as an embedded buffer)
+			// names nothing under the document's directory.
+            if (bufferUri.empty() || bufferUri.front() == '/' || bufferUri.front() == '\\' || HasUriScheme(bufferUri))
             {
                 throw invalid_gltf_document("Invalid buffer.uri value", bufferUri);
             }
@@ -789,7 +845,12 @@ namespace gltf
         detail::ReadOptionalField("name", json, image.name);
         detail::ReadOptionalField("uri", json, image.uri);
 
-		image.uri = decodeURIPercentEncoding(image.uri);
+				auto decoded = detail::DecodeUriReference(image.uri);
+		if (!decoded)
+		{
+			throw invalid_gltf_document("Malformed percent-encoding in image.uri", image.uri);
+		}
+		image.uri = std::move(*decoded);
 
         detail::ReadExtensionsAndExtras(json, image.extensionsAndExtras);
     }
@@ -1134,7 +1195,12 @@ namespace gltf
         detail::ReadOptionalField("name", json, buffer.name);
 		detail::ReadOptionalField("uri", json, buffer.uri);
 
-		buffer.uri = decodeURIPercentEncoding(buffer.uri);
+				auto decoded = detail::DecodeUriReference(buffer.uri);
+		if (!decoded)
+		{
+			throw invalid_gltf_document("Malformed percent-encoding in buffer.uri", buffer.uri);
+		}
+		buffer.uri = std::move(*decoded);
 
         detail::ReadExtensionsAndExtras(json, buffer.extensionsAndExtras);
     }

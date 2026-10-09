@@ -71,6 +71,11 @@ namespace base64
         // clang-format on
     } // namespace detail
 
+#if defined(FX_GLTF_HAS_CPP_17)
+    bool TryDecode(std::string_view in, std::vector<std::byte> & out);
+#else
+    bool TryDecode(std::string const& in, std::vector<std::byte> & out);
+#endif
 } // namespace base64
 
 namespace gltf
@@ -203,6 +208,23 @@ namespace gltf
 		std::size_t GetFileSize(std::istream & file);
 		std::string GetDocumentRootPath(std::string_view const& documentFilePath);
 		std::string CreateBufferUriPath(std::string_view const& documentRootPath, std::string_view const& bufferUri);
+
+		// glTF 2.0 URIs are percent-encoded (RFC 3986 §2.1). nullopt on a '%' not followed by two
+		// hex digits: the parse refuses such a uri rather than reading past it.
+		std::optional<std::string> PercentDecodeUri(std::string_view uri);
+
+		// RFC 3986 §3.1: `scheme ":"` at the start of the raw text, scheme = ALPHA *( ALPHA / DIGIT /
+		// "+" / "-" / "." ). "C:/x" has scheme "C"; "./a:b" and "dir/x:y" have none.
+		bool HasUriScheme(std::string_view reference);
+
+		// What the parse stores for a uri field. The reference is split BEFORE anything is decoded
+		// (RFC 3986 §2.4), so an encoded delimiter stays data:
+		//  - with a scheme: `data:` is decoded whole, anything else is kept verbatim for the reader
+		//    to refuse by name;
+		//  - without: cut at the first '?' or '#', decode the path, and prepend "./" when the decoded
+		//    first segment holds a ':' (§4.2), so "a%3Ab" is the file "a:b" and not scheme "a".
+		// nullopt on a malformed escape in the part that is decoded.
+		std::optional<std::string> DecodeUriReference(std::string_view raw);
 
 		void LoadBuffers(std::vector<Buffer> & buffers, DataContext const& dataContext);
 		void ValidateBuffers(std::vector<Buffer> const& buffers, bool useBinaryFormat);
