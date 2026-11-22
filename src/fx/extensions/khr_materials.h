@@ -5,6 +5,8 @@
 
 #define KHR_SHEEN 1
 
+namespace Schema { struct Set; }
+
 namespace KHR
 {
 namespace materials
@@ -63,18 +65,6 @@ typedef fx::gltf::Material::NormalTexture NormalTexture;
 		bool operator==(const KHR::materials::sheen & b) const;
 	};
 
-	void from_json(nlohmann::json const& json, unlit & material);
-	void to_json(nlohmann::json & json, unlit const& material);
-
-	void from_json(nlohmann::json const& json, pbrSpecularGlossiness & material);
-	void to_json(nlohmann::json & json, pbrSpecularGlossiness const& material);
-
-	void from_json(nlohmann::json const& json, clearcoat & material);
-	void to_json(nlohmann::json & json, clearcoat const& material);
-
-	void from_json(nlohmann::json const& json, sheen & material);
-	void to_json(nlohmann::json & json, sheen const& material);
-
 	// KHR_materials_specular — first index-bearing extension in the yes-list
 	// (task 4). factor/colorFactor scale the dielectric specular response;
 	// texture/colorTexture reference doc.textures like the core material
@@ -92,9 +82,6 @@ typedef fx::gltf::Material::NormalTexture NormalTexture;
 
 		bool operator==(const KHR::materials::specular & b) const;
 	};
-
-	void from_json(nlohmann::json const& json, specular & material);
-	void to_json(nlohmann::json & json, specular const& material);
 
 	// Round-trip only (no engine semantics yet): these exist so the cook
 	// preserves the extension instead of scrubbing it as unfamiliar, and so GC
@@ -160,16 +147,17 @@ typedef fx::gltf::Material::NormalTexture NormalTexture;
 		bool operator==(const diffuse_transmission & b) const;
 	};
 
-	void from_json(nlohmann::json const& json, anisotropy & material);
-	void to_json(nlohmann::json & json, anisotropy const& material);
-	void from_json(nlohmann::json const& json, iridescence & material);
-	void to_json(nlohmann::json & json, iridescence const& material);
-	void from_json(nlohmann::json const& json, transmission & material);
-	void to_json(nlohmann::json & json, transmission const& material);
-	void from_json(nlohmann::json const& json, volume & material);
-	void to_json(nlohmann::json & json, volume const& material);
-	void from_json(nlohmann::json const& json, diffuse_transmission & material);
-	void to_json(nlohmann::json & json, diffuse_transmission const& material);
+
+	extern const Schema::Set pbrSpecularGlossinessSet;
+	extern const Schema::Set unlitSet;
+	extern const Schema::Set clearcoatSet;
+	extern const Schema::Set sheenSet;
+	extern const Schema::Set specularSet;
+	extern const Schema::Set anisotropySet;
+	extern const Schema::Set iridescenceSet;
+	extern const Schema::Set transmissionSet;
+	extern const Schema::Set volumeSet;
+	extern const Schema::Set diffuse_transmissionSet;
 }
 
 namespace Texture
@@ -190,9 +178,6 @@ struct Transform
 
 	bool operator==(const KHR::Texture::Transform & b) const;
 };
-
-void from_json(nlohmann::json const& json, Transform & material);
-void to_json(nlohmann::json & json, Transform const& material);
 
 }
 

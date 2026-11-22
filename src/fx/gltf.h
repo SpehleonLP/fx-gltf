@@ -17,7 +17,7 @@
 #include <cmath>
 #include <filesystem>
 
-#include <nlohmann/json.hpp>
+#include "raw_extras.h"
 #define GLTF_SAVE 1
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || (defined(_HAS_CXX17) && _HAS_CXX17 == 1)
@@ -33,6 +33,8 @@ struct JsonError
 	std::string what;
 };
 #endif
+
+namespace Schema { struct Set; }
 
 namespace fx
 {
@@ -138,73 +140,10 @@ namespace gltf
 	struct Buffer;
 	struct DataContext;
 	struct Document;
+	struct ReadQuotas;
 
 	namespace detail
 	{
-#if defined(FX_GLTF_HAS_CPP_17)
-        template <typename TTarget>
-        inline void ReadRequiredField(std::string_view key, nlohmann::json const& json, TTarget & target)
-#else
-        template <typename TKey, typename TTarget>
-        inline void ReadRequiredField(TKey && key, nlohmann::json const& json, TTarget & target)
-#endif
-        {
-            const nlohmann::json::const_iterator iter = json.find(key);
-            if (iter == json.end())
-            {
-                throw invalid_gltf_document("Required field not found", std::string(key));
-            }
-
-            target = iter->get<TTarget>();
-        }
-
-#if defined(FX_GLTF_HAS_CPP_17)
-        template <typename TTarget>
-        inline bool ReadOptionalField(std::string_view key, nlohmann::json const& json, TTarget & target)
-#else
-        template <typename TKey, typename TTarget>
-        inline bool ReadOptionalField(TKey && key, nlohmann::json const& json, TTarget & target)
-#endif
-        {
-            const nlohmann::json::const_iterator iter = json.find(key);
-            if (iter != json.end())
-            {
-                target = iter->get<TTarget>();
-				return true;
-            }
-
-			return false;
-        }
-
-		template <typename TValue>
-        inline void WriteField(std::string const& key, nlohmann::json & json, TValue const& value)
-        {
-            if (!value.empty())
-            {
-                json[key] = value;
-            }
-        }
-
-		template <typename TValue>
-        inline void WriteRequiredField(std::string const& key, nlohmann::json & json, TValue const& value)
-        {
-             json[key] = value;
-        }
-
-
-        template <typename TValue>
-        inline void WriteField(std::string const& key, nlohmann::json & json, TValue const& value, TValue const& defaultValue)
-        {
-            if (value != defaultValue)
-            {
-                json[key] = value;
-            }
-        }
-
-
-		void ReadExtensionsAndExtras(nlohmann::json const& json, nlohmann::json & extensionsAndExtras);
-		void WriteExtensions(nlohmann::json & json, nlohmann::json const& extensionsAndExtras);
-
 		std::size_t GetFileSize(std::istream & file);
 		std::string GetDocumentRootPath(std::string_view const& documentFilePath);
 		std::string CreateBufferUriPath(std::string_view const& documentRootPath, std::string_view const& bufferUri);
@@ -228,7 +167,15 @@ namespace gltf
 
 		void LoadBuffers(std::vector<Buffer> & buffers, DataContext const& dataContext);
 		void ValidateBuffers(std::vector<Buffer> const& buffers, bool useBinaryFormat);
-		[[nodiscard]] std::optional<JsonError> Save(nlohmann::json && json, std::vector<Buffer> const& buffers, std::string const& documentFilePath, bool useBinaryFormat, uint32_t Magic);
+
+		// Reads a document's structure, JSON text or CBOR bytes, through its table, and writes one. The
+		// error carries the reader's whole report; a read that only warned logs it.
+		[[nodiscard]] std::optional<JsonError> ReadStructure(std::string_view bytes, bool isCbor, void * document, Schema::Set const& set, std::string const& file);
+		// A file laid out as a GLB under another magic (a sprite, a particle system): reads its JSON chunk,
+		// then loads `buffers`, a member of `document`, from its BIN chunk; null leaves them unloaded.
+		[[nodiscard]] std::optional<JsonError> ReadContainer(std::span<std::byte const> binary, uint32_t Magic, void * document, Schema::Set const& set, std::vector<Buffer> * buffers, std::string const& documentFilePath, ReadQuotas const& readQuotas);
+		[[nodiscard]] std::optional<JsonError> WriteStructure(void const* document, Schema::Set const& set, bool useCbor, bool pretty, std::string & bytes, std::string const& file);
+		[[nodiscard]] std::optional<JsonError> Save(void const* document, Schema::Set const& set, std::vector<Buffer> const& buffers, std::string const& documentFilePath, bool useBinaryFormat, uint32_t Magic);
     } // namespace detail
 
     namespace defaults
@@ -340,7 +287,7 @@ namespace gltf
                 uint32_t byteOffset{};
                 ComponentType componentType{ ComponentType::None };
 
-                nlohmann::json extensionsAndExtras{};
+                raw_extras extensionsAndExtras{};
             };
 
             struct Values : NeverEmpty
@@ -348,14 +295,14 @@ namespace gltf
                 uint32_t bufferView{};
                 uint32_t byteOffset{};
 
-                nlohmann::json extensionsAndExtras{};
+                raw_extras extensionsAndExtras{};
             };
 
             int32_t count{};
             Indices indices{};
             Values values{};
 
-            nlohmann::json extensionsAndExtras{};
+            raw_extras extensionsAndExtras{};
 
             bool empty() const noexcept
             {
@@ -369,7 +316,7 @@ namespace gltf
         std::vector<float> max{};
         std::vector<float> min{};
 
-        nlohmann::json extensionsAndExtras{};
+        raw_extras extensionsAndExtras{};
     };
 
     struct Animation
@@ -390,13 +337,13 @@ namespace gltf
                 int32_t node{ -1 };
                 Path    path{Target::Path::Translation};
 
-                nlohmann::json extensionsAndExtras{};
+                raw_extras extensionsAndExtras{};
             };
 
             int32_t sampler{ -1 };
             Target target{};
 
-            nlohmann::json extensionsAndExtras{};
+            raw_extras extensionsAndExtras{};
 
         };
 
@@ -414,14 +361,14 @@ namespace gltf
 
             Type interpolation{ Sampler::Type::Linear };
 
-            nlohmann::json extensionsAndExtras{};
+            raw_extras extensionsAndExtras{};
         };
 
         std::string name{};
         std::vector<Channel> channels{};
         std::vector<Sampler> samplers{};
 
-        nlohmann::json extensionsAndExtras{};
+        raw_extras extensionsAndExtras{};
     };
 
     struct Asset : NeverEmpty
@@ -431,7 +378,7 @@ namespace gltf
         std::string minVersion{};
         std::string version{ "2.0" };
 
-        nlohmann::json extensionsAndExtras{};
+        raw_extras extensionsAndExtras{};
     };
 
     struct Buffer
@@ -441,7 +388,7 @@ namespace gltf
         std::string name;
         std::string uri;
 
-        nlohmann::json extensionsAndExtras{};
+        raw_extras extensionsAndExtras{};
 
         std::vector<std::byte> data{};
 
@@ -467,7 +414,7 @@ namespace gltf
 
         TargetType target{ TargetType::None };
 
-        nlohmann::json extensionsAndExtras{};
+        raw_extras extensionsAndExtras{};
     };
 
     struct Camera
@@ -486,7 +433,8 @@ namespace gltf
             float zfar{ -defaults::FloatSentinel };
             float znear{ -defaults::FloatSentinel };
 
-            nlohmann::json extensionsAndExtras{};
+            raw_extras extensionsAndExtras{};
+            bool present{ false }; // the document carried this block
         };
 
         struct Perspective : NeverEmpty
@@ -496,7 +444,8 @@ namespace gltf
             float zfar{std::nanf("")};
             float znear{};
 
-            nlohmann::json extensionsAndExtras{};
+            raw_extras extensionsAndExtras{};
+            bool present{ false }; // the document carried this block
         };
 
         std::string name{};
@@ -505,7 +454,7 @@ namespace gltf
         Orthographic orthographic;
         Perspective perspective;
 
-        nlohmann::json extensionsAndExtras{};
+        raw_extras extensionsAndExtras{};
     };
 
     struct Image
@@ -516,7 +465,7 @@ namespace gltf
         std::string uri;
         std::string mimeType;
 
-        nlohmann::json extensionsAndExtras{};
+        raw_extras extensionsAndExtras{};
 
         bool IsEmbeddedResource() const noexcept;
         void MaterializeData(std::vector<std::byte> & data) const;
@@ -536,7 +485,7 @@ namespace gltf
             int32_t index{ -1 };
             int32_t texCoord{};
 
-            nlohmann::json extensionsAndExtras{};
+            raw_extras extensionsAndExtras{};
 
             bool empty() const noexcept
             {
@@ -569,7 +518,7 @@ namespace gltf
             float metallicFactor{ defaults::IdentityScalar };
             Texture metallicRoughnessTexture;
 
-            nlohmann::json extensionsAndExtras{};
+            raw_extras extensionsAndExtras{};
 
             bool empty() const
             {
@@ -590,7 +539,7 @@ namespace gltf
         std::array<float, 3> emissiveFactor = { defaults::NullVec3 };
 
         std::string name;
-        nlohmann::json extensionsAndExtras{};
+        raw_extras extensionsAndExtras{};
     };
 
     struct Primitive
@@ -614,7 +563,7 @@ namespace gltf
         Attributes attributes{};
         std::vector<Attributes> targets{};
 
-        nlohmann::json extensionsAndExtras{};
+        raw_extras extensionsAndExtras{};
     };
 
     struct Mesh
@@ -624,7 +573,7 @@ namespace gltf
         std::vector<float> weights{};
         std::vector<Primitive> primitives{};
 
-        nlohmann::json extensionsAndExtras{};
+        raw_extras extensionsAndExtras{};
     };
 
     struct Node
@@ -643,7 +592,7 @@ namespace gltf
         std::vector<int32_t> children{};
         std::vector<float> weights{};
 
-        nlohmann::json extensionsAndExtras{};
+        raw_extras extensionsAndExtras{};
     };
 
     struct Sampler
@@ -681,7 +630,7 @@ namespace gltf
         WrappingMode wrapS{ WrappingMode::Repeat };
         WrappingMode wrapT{ WrappingMode::Repeat };
 
-        nlohmann::json extensionsAndExtras{};
+        raw_extras extensionsAndExtras{};
 
         bool empty() const noexcept
         {
@@ -695,7 +644,7 @@ namespace gltf
 
         std::vector<uint32_t> nodes{};
 
-        nlohmann::json extensionsAndExtras{};
+        raw_extras extensionsAndExtras{};
     };
 
     struct Skin
@@ -706,7 +655,7 @@ namespace gltf
         std::string name;
         std::vector<uint32_t> joints{};
 
-        nlohmann::json	extensionsAndExtras{};
+        raw_extras	extensionsAndExtras{};
     };
 
     struct Texture
@@ -720,7 +669,7 @@ namespace gltf
 		int32_t texCoords{-1};
 #endif
 
-        nlohmann::json extensionsAndExtras{};
+        raw_extras extensionsAndExtras{};
     };
 
 	struct DocumentBase
@@ -751,7 +700,7 @@ namespace gltf
         std::vector<std::string> extensionsUsed{};
         std::vector<std::string> extensionsRequired{};
 
-        nlohmann::json extensionsAndExtras{};
+        raw_extras extensionsAndExtras{};
     };
 
     struct ReadQuotas
@@ -783,19 +732,6 @@ namespace gltf
 	
 
 	[[nodiscard]] std::optional<JsonError> LoadExternalBuffers(Document & document, std::string const& documentFilePath, ReadQuotas const& readQuotas = {});
-	
-	
-	void from_json(nlohmann::json const& json, Image & buffer);
-	void from_json(nlohmann::json const& json, BufferView & buffer);
-	void from_json(nlohmann::json const& json, Buffer & buffer);
-	void from_json(nlohmann::json const& json, Material::Texture & materialTexture);
-
-	void to_json(nlohmann::json & json, Image const& buffer);
-	void to_json(nlohmann::json & json, Material::Texture const& materialTexture);
-	void to_json(nlohmann::json & json, Buffer const& buffer);
-	void to_json(nlohmann::json & json, BufferView const& buffer);
-	void to_json(nlohmann::json & json, Document const& document);
-
 } // namespace gltf
 
 

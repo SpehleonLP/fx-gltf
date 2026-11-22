@@ -12,6 +12,8 @@
 // The subsurface lobe this extension used to carry is gone with it:
 // KHR_materials_diffuse_transmission and KHR_materials_volume are read natively
 // by the loader and pass through the cook untouched.
+namespace Schema { struct Set; }
+
 namespace KRE
 {
 namespace materials
@@ -28,7 +30,7 @@ struct sheen_lobe
 
 	//	READ-ONLY: the per-pixel slots an older cook wrote. The loader ignores them,
 	//	but a re-cooked old document still references its textures through them, so
-	//	the cook's texture GC must see them or those textures vanish. to_json never
+	//	the cook's texture GC must see them or those textures vanish. Nothing
 	//	writes them and operator== ignores them, so nothing new can carry them on.
 	fx::gltf::Material::Texture legacyColorTexture;
 	fx::gltf::Material::Texture legacyRoughnessTexture;
@@ -46,10 +48,7 @@ struct lobes
 	bool operator==(lobes const& b) const { return sheen == b.sheen; }
 };
 
-void from_json(nlohmann::json const& json, sheen_lobe & lobe);
-void to_json(nlohmann::json & json, sheen_lobe const& lobe);
-void from_json(nlohmann::json const& json, lobes & lobe);
-void to_json(nlohmann::json & json, lobes const& lobe);
+extern const Schema::Set lobesSet;
 }
 }
 

@@ -18,8 +18,7 @@ struct Empty
 	bool operator==(Empty const&) const { return true; }
 };
 
-void to_json(nlohmann::json & , Empty const& );
-void from_json(const nlohmann::json & , Empty & );
+struct load_record;
 
 namespace Extensions
 {
@@ -147,14 +146,11 @@ typedef ::Empty Skin;
 struct Texture
 {
 	KRE::texture_dds dds;
+	int32_t          msftSource{-1};	// what MSFT_texture_dds names, held only while a read decides between the two
 
 	bool empty() const { return dds.empty(); }
 	bool operator==(Texture const& it) const { return dds == it.dds; }
 };
-
-// json-output escape hatch for a texture already reduced to Raw storage --
-// see the definition for why it bypasses to_json(Texture).
-nlohmann::json ToMsftTextureDds(int32_t source);
 
 // KHR_lights_punctual — one entry of the doc-level `lights` array.
 struct PunctualLight
@@ -210,25 +206,17 @@ struct Document
 			&& variantNames == it.variantNames && iblLights == it.iblLights; }
 };
 
-
-void to_json(nlohmann::json & json, Animation const& db);
-void to_json(nlohmann::json & json, Document const& db);
-void to_json(nlohmann::json & json, Mesh const& db);
-void to_json(nlohmann::json & json, Primitive const& db);
-void to_json(nlohmann::json & json, Node const& db);
-void to_json(nlohmann::json & json, Scene const& db);
-void to_json(nlohmann::json & json, Texture const& extras);
-void to_json(nlohmann::json & json, Material const& material);
-
-void from_json(const nlohmann::json & json, Animation & db);
-void from_json(const nlohmann::json & json, Document & db);
-void from_json(const nlohmann::json & json, Mesh & db);
-void from_json(const nlohmann::json & json, Primitive & db);
-void from_json(const nlohmann::json & json, Node & db);
-void from_json(const nlohmann::json & json, Scene & db);
-void from_json(const nlohmann::json & json, Texture & extras);
-void from_json(const nlohmann::json & json, Material & material);
-void from_json(const nlohmann::json & json, Material::Texture & texture);
+// What each scope reads out of a document's `extensions` and writes into it.
+extern const Schema::Set kEmptySet;
+extern const Schema::Set kAnimationSet;
+extern const Schema::Set kDocumentSet;
+extern const Schema::Set kMeshSet;
+extern const Schema::Set kPrimitiveSet;
+extern const Schema::Set kNodeSet;
+extern const Schema::Set kSceneSet;
+extern const Schema::Set kTextureSet;
+extern const Schema::Set kMaterialSet;
+extern const Schema::Set kMaterialTextureSet;
 
 };
 
@@ -247,22 +235,24 @@ struct Material
 
 	float RENDER_ORDER{-1};
 
-	//	READ-ONLY Blender custom properties: to_json never writes them, so Pack's
-	//	merge leaves the authored keys in place, and empty()/operator== ignore them
-	//	as they did when the struct could not hold them.
-	bool KRE_has_coat{false};
-	bool KRE_albedo_over_coat{false};
+	//	READ-ONLY Blender custom properties: never written, so Pack's merge leaves the
+	//	authored keys in place, and empty()/operator== ignore them. Blender 3.2 exports a
+	//	bool custom property as the JSON int 0/1 and newer authoring may emit a real bool,
+	//	so a flag takes either; anything else is not set, because the property is an author's
+	//	checkbox and a typed read failure would refuse the whole material over it.
+	Schema::raw_value KRE_has_coat;
+	Schema::raw_value KRE_albedo_over_coat;
 	//	The rintintin bake's thin-shell markers. An explicit LF_THIN_SHELL out-ranks the
 	//	name and alpha heuristics in both directions, so its presence is kept apart from its value.
-	std::optional<bool>   LF_THIN_SHELL;
-	std::optional<double> LF_SHELL_THICKNESS;
+	Schema::raw_value LF_THIN_SHELL;
+	Schema::raw_value LF_SHELL_THICKNESS;
+
+	static std::optional<bool>   Flag(Schema::raw_value const& authored);
+	static std::optional<double> Number(Schema::raw_value const& authored);
 
 	bool empty() const { return RENDER_ORDER < 0; }
 	bool operator==(Material const& it) const { return RENDER_ORDER == it.RENDER_ORDER; }
 };
-
-void to_json(nlohmann::json & , Material const& );
-void from_json(const nlohmann::json & , Material & );
 
 typedef ::Empty Primitive;
 
@@ -284,9 +274,6 @@ struct Mesh
 	bool operator==(Mesh const& it) const { return Lifaundi_JointsUsed == it.Lifaundi_JointsUsed && msftScreencoverage == it.msftScreencoverage; }
 };
 
-void to_json(nlohmann::json & , Mesh const& );
-void from_json(const nlohmann::json & , Mesh & );
-
 struct Node 
 {
 	int Lifaundi_PartId{-1};
@@ -298,19 +285,26 @@ struct Node
 	bool operator==(Node const& it) const { return Lifaundi_PartId == it.Lifaundi_PartId && Lifaundi_Parent == it.Lifaundi_Parent && capability == it.capability && msftScreencoverage == it.msftScreencoverage; }
 };
 
-void to_json(nlohmann::json & , Node const& );
-void from_json(const nlohmann::json & , Node & );
-
 typedef ::Empty Sampler;
 typedef ::Empty Scene;
 typedef ::Empty Skin;
 typedef ::Empty Texture;
 
 typedef ::Empty Document;
+
+extern const Schema::Set kMaterialSet;
+extern const Schema::Set kMeshSet;
+extern const Schema::Set kNodeSet;
 };
 
 namespace fx
 {
+
+// Reads one scope out of the holder a document keeps it in. A holder that is empty or is not an
+// object leaves `out` alone. False when something in it is wrong, every problem in `record.reading`
+// under `path`.
+[[nodiscard]] bool ReadHeld(Schema::raw_value const& held, void* out, Schema::Set const& set, load_record& record,
+	std::span<const std::string> path = {});
 
 bool IsFamiliarExtension(std::string_view name);
 
@@ -331,8 +325,10 @@ struct ExtensionsAndExtras
 #define EE_t(x) typedef Pair<Extensions::x, Extras::x> x;
 #define EE_v(x) EE_t(x) std::vector<Pair<Extensions::x, Extras::x>>
 
-	void Pack(fx::gltf::Document & doc) const;
-	void Unpack(gltf::Document const& doc);
+	// Both read or write every scope and report every problem in `record`; false when there was one.
+	// Unpack throws on an extension the document requires and nothing here knows.
+	[[nodiscard]] bool Pack(fx::gltf::Document & doc, load_record& record) const;
+	[[nodiscard]] bool Unpack(gltf::Document const& doc, load_record& record);
 
 	EE_v(Accessor)   accessors;
 	EE_v(Animation)  animations;

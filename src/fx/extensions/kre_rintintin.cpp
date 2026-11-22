@@ -1,76 +1,40 @@
 #include "kre_rintintin.h"
-#include "fx/gltf.h"
-
-using namespace fx::gltf::detail;
-#define ReadField(x) ReadRequiredField(#x, json, db.x)
-#define ReadOptField(x) ReadOptionalField(#x, json, db.x)
-
-#define WriteReqField(x) WriteRequiredField(#x, json, db.x)
-#define Write_Field(x) WriteField(#x, json, db.x)
-#define WriteOptField(x, y) WriteField(#x, json, db.x, y)
+#include "fx/gltf_tables.h"
 
 namespace KRE
 {
-	inline void from_json(nlohmann::json const& json, RinTinTin::Eigen & db)
-	{
-		ReadField(rotation);
-		ReadField(lambda);
-	}
-	
-	inline void from_json(nlohmann::json const& json, Transform & db)
-	{
-		ReadOptField(rotation);
-		ReadOptField(translation);
-		ReadOptField(scaling);
-	}
-	
-	inline void from_json(nlohmann::json const& json, RinTinTin::Metrics & db)
-	{
-		ReadField(volume);
-		ReadField(centroid);
-		ReadField(secondMoment);
 
-		ReadOptField(surfaceArea);
-		ReadOptField(min);
-		ReadOptField(max);
-	}
-	
-	inline void to_json(nlohmann::json & json, Transform const& db)
-	{
-		WriteOptField(rotation, fx::gltf::defaults::IdentityRotation);
-		WriteOptField(translation, fx::gltf::defaults::NullVec3);
-		WriteOptField(scaling, fx::gltf::defaults::IdentityVec3);
-	}
-	
-	inline void to_json(nlohmann::json & json, RinTinTin::Eigen const& db)
-	{
-		WriteReqField(rotation);
-		WriteReqField(lambda);
-	}
-	
-	inline void to_json(nlohmann::json & json, RinTinTin::Metrics const& db)
-	{
-		WriteReqField(volume);
-		WriteReqField(centroid);
-		WriteReqField(secondMoment);
+using Schema::UnknownKeys;
+using fx::gltf::kDefault;
 
-		WriteOptField(surfaceArea, 0.f);
-		WriteOptField(min, fx::gltf::defaults::NullVec3);
-		WriteOptField(max, fx::gltf::defaults::NullVec3);
-	}
-	
-	
-	void from_json(nlohmann::json const& json, RinTinTin & db)
-	{
-		ReadOptField(metrics);
-		ReadOptField(eigenDecompositions);
-		ReadOptField(orientedBoundedBoxes);
-	}
-	
-	void to_json(nlohmann::json & json, RinTinTin const& db)
-	{
-		Write_Field(metrics);
-		Write_Field(eigenDecompositions);
-		Write_Field(orientedBoundedBoxes);
-	}
+static const Schema::Field k_eigenFields[] = {
+	FX_FLOATS(RinTinTin::Eigen, rotation, 4, .required = true),
+	FX_FLOATS(RinTinTin::Eigen, lambda, 3, .required = true),
+};
+static const Schema::Set k_eigenSet{ k_eigenFields, &kDefault<RinTinTin::Eigen>, "eigenDecomposition", UnknownKeys::Ignore };
+
+static const Schema::Field k_transformFields[] = {
+	FX_FLOATS(Transform, rotation, 4),
+	FX_FLOATS(Transform, translation, 3),
+	FX_FLOATS(Transform, scaling, 3),
+};
+static const Schema::Set k_transformSet{ k_transformFields, &kDefault<Transform>, "orientedBoundedBox", UnknownKeys::Ignore };
+
+static const Schema::Field k_metricsFields[] = {
+	FX_ROW(RinTinTin::Metrics, volume, Float, .required = true),
+	FX_FLOATS(RinTinTin::Metrics, centroid, 3, .required = true),
+	FX_FLOATS(RinTinTin::Metrics, secondMoment, 6, .required = true),
+	FX_ROW(RinTinTin::Metrics, surfaceArea, Float),
+	FX_FLOATS(RinTinTin::Metrics, min, 3),
+	FX_FLOATS(RinTinTin::Metrics, max, 3),
+};
+static const Schema::Set k_metricsSet{ k_metricsFields, &kDefault<RinTinTin::Metrics>, "metrics", UnknownKeys::Ignore };
+
+static const Schema::Field k_rinTinTinFields[] = {
+	FX_LIST(RinTinTin, metrics, k_metricsSet),
+	FX_LIST(RinTinTin, eigenDecompositions, k_eigenSet),
+	FX_LIST(RinTinTin, orientedBoundedBoxes, k_transformSet),
+};
+const Schema::Set kRinTinTinSet{ k_rinTinTinFields, &kDefault<RinTinTin>, "KRE_rintintin", UnknownKeys::Ignore };
+
 }

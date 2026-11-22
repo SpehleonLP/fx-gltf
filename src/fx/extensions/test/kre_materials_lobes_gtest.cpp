@@ -1,9 +1,36 @@
 #include <gtest/gtest.h>
-#include "fx/extensions/kre_materials_lobes.h"
+#include "fx/extensions/extensionsandextras.h"
+#include "Schema/schema_raw_gtest.h"
+
+namespace
+{
+
+// The whole material object, so the retired-spelling report and the lobe's own rows both run.
+KRE::materials::lobes Read(Schema::raw_value const& extensions)
+{
+	Extensions::Material out;
+	load_record record;
+	EXPECT_TRUE(fx::ReadHeld(extensions, &out, Extensions::kMaterialSet, record)) << FormatLoadRecord(record);
+	return out.lobes;
+}
+
+Schema::raw_value Write(KRE::materials::sheen_lobe const& sheen)
+{
+	Extensions::Material in;
+	in.lobes.sheen = sheen;
+	Schema::raw_value out;
+	load_record record;
+	EXPECT_TRUE(Schema::WriteTree(&in, Extensions::kMaterialSet, out, record)) << FormatLoadRecord(record);
+	return out;
+}
+
+constexpr char const* kSheen = "/KRE_materials_lobes/sheen";
+
+}
 
 // The wire format is the ONLY thing between the cook and the loader; a key that
 // round-trips under one name and reads under another is a silent "no sheen".
-// Falsifier: write "color" in to_json and read "colorFactor" in from_json.
+// Falsifier: rename the colorFactor row.
 TEST(KreMaterialsLobes, SheenColourRoundTripsAsColorFactor)
 {
 	KRE::materials::sheen_lobe in;
@@ -11,12 +38,10 @@ TEST(KreMaterialsLobes, SheenColourRoundTripsAsColorFactor)
 	in.colorFactor = {0.2f, 0.4f, 0.6f};
 	in.roughnessFactor = 0.3f;
 
-	nlohmann::json j = in;
-	ASSERT_NE(j.find("colorFactor"), j.end());
-	EXPECT_EQ(j.find("tint"), j.end());
-	EXPECT_EQ(j.find("level"), j.end());
+	Schema::raw_value const j = Write(in);
+	EXPECT_EQ(SchemaRaw::Text(j, kSheen), R"({"colorFactor":[0.2,0.4,0.6],"roughnessFactor":0.3})");
 
-	KRE::materials::sheen_lobe out = j.get<KRE::materials::sheen_lobe>();
+	KRE::materials::sheen_lobe const out = Read(j).sheen;
 	EXPECT_FALSE(out.empty());
 	EXPECT_FLOAT_EQ(out.colorFactor[0], 0.2f);
 	EXPECT_FLOAT_EQ(out.colorFactor[1], 0.4f);
@@ -28,8 +53,8 @@ TEST(KreMaterialsLobes, SheenColourRoundTripsAsColorFactor)
 // The loader must say so once. Falsifier: drop "tint"/"level" from the retired list.
 TEST(KreMaterialsLobes, RetiredTintLevelSpellingParsesToNoSheenAndWarns)
 {
-	nlohmann::json j = { {"tint", 1.0f}, {"level", 0.33f}, {"roughnessFactor", 0.5f} };
-	KRE::materials::sheen_lobe out = j.get<KRE::materials::sheen_lobe>();
+	KRE::materials::sheen_lobe const out = Read(SchemaRaw::Raw(
+		R"({"KRE_materials_lobes": {"sheen": {"tint": 1.0, "level": 0.33, "roughnessFactor": 0.5}}})")).sheen;
 	EXPECT_FLOAT_EQ(out.colorFactor[0], 0.f);
 	EXPECT_FLOAT_EQ(out.colorFactor[1], 0.f);
 	EXPECT_FLOAT_EQ(out.colorFactor[2], 0.f);
@@ -40,18 +65,16 @@ TEST(KreMaterialsLobes, RetiredTintLevelSpellingParsesToNoSheenAndWarns)
 
 // An older cook wrote per-pixel sheen slots; the cook's texture GC still has to see
 // them on a re-cook, but nothing may write them again or count them in equality.
-// Falsifier: drop the two ReadOptionalField calls, or emit the slots in to_json.
+// Falsifier: drop the two legacy texture rows, or make them written.
 TEST(KreMaterialsLobes, LegacySheenTextureSlotsAreReadButNeverWritten)
 {
-	nlohmann::json const j = { {"colorTexture", {{"index", 4}}}, {"roughnessTexture", {{"index", 5}}} };
-	KRE::materials::sheen_lobe const in = j.get<KRE::materials::sheen_lobe>();
+	KRE::materials::sheen_lobe const in = Read(SchemaRaw::Raw(
+		R"({"KRE_materials_lobes": {"sheen": {"colorTexture": {"index": 4}, "roughnessTexture": {"index": 5}}}})")).sheen;
 	EXPECT_EQ(in.legacyColorTexture.index, 4);
 	EXPECT_EQ(in.legacyRoughnessTexture.index, 5);
 	EXPECT_FALSE(in.empty()) << "a sheen object is a lobe whatever it carries, as before the slots were read";
 
-	nlohmann::json const out = in;
-	EXPECT_EQ(out.find("colorTexture"), out.end());
-	EXPECT_EQ(out.find("roughnessTexture"), out.end());
+	EXPECT_EQ(SchemaRaw::Text(Write(in), kSheen), "{}");
 
 	KRE::materials::sheen_lobe bare;
 	bare.is_empty = false;

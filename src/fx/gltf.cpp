@@ -16,7 +16,11 @@
 #include <unordered_map>
 #include <vector>
 
-#include <nlohmann/json.hpp>
+#include "gltf_tables.h"
+#include "Schema/schema_cbor.h"
+#include "Schema/schema_json.h"
+#include "Support/load_record.h"
+#include <loguru/loguru.hpp>
 #define GLTF_SAVE 1
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || (defined(_HAS_CXX17) && _HAS_CXX17 == 1)
@@ -146,47 +150,6 @@ namespace gltf
     namespace detail
     {
 
-
-        void ReadExtensionsAndExtras(nlohmann::json * json, nlohmann::json & extensionsAndExtras)
-        {
-            nlohmann::json::iterator iterExtensions = json->find("extensions");
-            nlohmann::json::iterator iterExtras = json->find("extras");
-            if (iterExtensions != json->end())
-            {
-                extensionsAndExtras["extensions"] = std::move(*iterExtensions);
-            }
-
-            if (iterExtras != json->end())
-            {
-                extensionsAndExtras["extras"] = std::move(*iterExtras);
-            }
-        }
-
-        void ReadExtensionsAndExtras(nlohmann::json const& json, nlohmann::json & extensionsAndExtras)
-        {
-            nlohmann::json::const_iterator iterExtensions = json.find("extensions");
-            nlohmann::json::const_iterator iterExtras = json.find("extras");
-            if (iterExtensions != json.end())
-            {
-                extensionsAndExtras["extensions"] = (*iterExtensions);
-            }
-
-            if (iterExtras != json.end())
-            {
-                extensionsAndExtras["extras"] = (*iterExtras);
-            }
-        }
-
-        void WriteExtensions(nlohmann::json & json, nlohmann::json const& extensionsAndExtras)
-        {
-            if (!extensionsAndExtras.empty())
-            {
-                for (nlohmann::json::const_iterator it = extensionsAndExtras.begin(); it != extensionsAndExtras.end(); ++it)
-                {
-                    json[it.key()] = it.value();
-                }
-            }
-        }
 
         std::string GetDocumentRootPath(std::string_view const& documentFilePath)
         {
@@ -442,16 +405,120 @@ namespace gltf
 				}
         }
 
-         Document Create(nlohmann::json const& json, DataContext const& dataContext, bool skip_buffers)
-        {
-            Document document = json;
+		std::optional<JsonError> ReadStructure(std::string_view bytes, bool isCbor, void * document, Schema::Set const& set, std::string const& file)
+		{
+			load_record record;
+			record.who = "fx-gltf";
+			record.where = file;
 
-			if(skip_buffers)
-				return document;
+			// A chunk is padded up to a 4-byte boundary. CBOR stops at the value's end, so its pad is
+			// only bytes not consumed; a JSON chunk's is spaces, or NULs from writers that pad it as they
+			// pad the BIN chunk.
+			std::size_t consumed = 0;
+			bool const ok = isCbor
+				? Schema::ReadCbor(std::as_bytes(std::span(bytes)), document, set, record, nullptr, &consumed)
+				: Schema::ReadJson(bytes.substr(0, bytes.find_last_not_of('\0') + 1), document, set, record);
+			std::string report = FormatLoadRecord(record);
+			if (!ok)
+			{
+				return JsonError{ .file = file, .what = std::move(report) };
+			}
+			if (!report.empty())
+			{
+				LOG_F(WARNING, "%s", report.c_str());
+			}
+			return {};
+		}
 
-			LoadBuffers(document.buffers, dataContext);
+		// What the header of `binary` says of its structure chunk. Every length in it is a claim until held
+		// against the bytes actually read, in 64-bit sums: a hostile chunkLength near UINT32_MAX must not
+		// wrap past the checks.
+		static std::optional<GLBHeader> ReadHeader(std::span<std::byte const> binary)
+		{
+			GLBHeader header;
+			if (binary.size() < HeaderSize)
+			{
+				return {};
+			}
+			std::memcpy(&header, binary.data(), HeaderSize);
+			if (header.jsonHeader.chunkType != GLBChunkJSON ||
+				header.length > binary.size() ||
+				uint64_t{header.jsonHeader.chunkLength} + HeaderSize > header.length)
+			{
+				return {};
+			}
+			return header;
+		}
+
+		static std::string_view StructureChunk(std::span<std::byte const> binary, GLBHeader const& header)
+		{
+			return std::string_view(reinterpret_cast<char const*>(binary.data()) + HeaderSize, header.jsonHeader.chunkLength);
+		}
+
+		std::optional<JsonError> ReadContainer(std::span<std::byte const> binary, uint32_t Magic, void * document, Schema::Set const& set, std::vector<Buffer> * buffers, std::string const& documentFilePath, ReadQuotas const& readQuotas)
+		{
+			auto const header = ReadHeader(binary);
+			if (!header || header->magic != Magic)
+			{
+				return JsonError{ .file = documentFilePath, .what = "Invalid Json header" };
+			}
+			if (auto error = ReadStructure(StructureChunk(binary, *header), false, document, set, documentFilePath))
+			{
+				return error;
+			}
+			try
+			{
+				if (buffers)
+				{
+					LoadBuffers(*buffers, { GetDocumentRootPath(documentFilePath), readQuotas, binary, header->jsonHeader.chunkLength + HeaderSize });
+				}
+				return {};
+			}
+			catch (std::exception & e)
+			{
+				return JsonError{ .file = documentFilePath, .what = e.what() };
+			}
+		}
+
+		std::optional<JsonError> WriteStructure(void const* document, Schema::Set const& set, bool useCbor, bool pretty, std::string & bytes, std::string const& file)
+		{
+			load_record record;
+			record.who = "fx-gltf";
+			record.where = file;
+			std::vector<std::byte> cbor;
+			bool const ok = useCbor
+				? Schema::WriteCbor(document, set, cbor, record)
+				: Schema::WriteJson(document, set, bytes, pretty, record);
+			if (!ok)
+			{
+				return JsonError{ .file = file, .what = FormatLoadRecord(record) };
+			}
+			if (useCbor)
+			{
+				bytes.assign(reinterpret_cast<char const *>(cbor.data()), cbor.size());
+			}
+			return {};
+		}
+
+		static tl::expected<Document, JsonError> Create(std::string_view bytes, bool isCbor, DataContext const& dataContext, std::string const& file, bool skip_buffers)
+		{
+			Document document;
+			if (auto error = ReadStructure(bytes, isCbor, &document, kDocumentSet, file))
+			{
+				return tl::unexpected(std::move(*error));
+			}
+			if (!skip_buffers)
+			{
+				LoadBuffers(document.buffers, dataContext);
+			}
+			document.name = file;
 			return document;
-        }
+		}
+
+		static std::string ReadText(std::istream & input)
+		{
+			return std::string(std::istreambuf_iterator<char>(input), {});
+		}
 
         void ValidateBuffers(const std::vector<Buffer> & buffers, bool useBinaryFormat)
         {
@@ -491,17 +558,21 @@ namespace gltf
         }
 
 	#ifdef GLTF_SAVE
-		std::optional<JsonError> Save(nlohmann::json && json, std::vector<Buffer> const& buffers, std::string const& documentFilePath, bool useBinaryFormat, uint32_t Magic)
+		std::optional<JsonError> Save(void const* document, Schema::Set const& set, std::vector<Buffer> const& buffers, std::string const& documentFilePath, bool useBinaryFormat, uint32_t Magic)
         {
 			try
 			{
+				std::string jsonText;
+				if (auto error = WriteStructure(document, set, false, !useBinaryFormat, jsonText, documentFilePath))
+				{
+					return error;
+				}
+
 				std::size_t externalBufferIndex = 0;
 				if (useBinaryFormat)
 				{
 					detail::GLBHeader header{ Magic, 2, 0, { 0, detail::GLBChunkJSON } };
 					detail::ChunkHeader binHeader{ 0, detail::GLBChunkBIN };
-	
-					std::string jsonText = json.dump();
 	
 					Buffer const& binBuffer = buffers.front();
 					const uint32_t binPaddedLength = ((binBuffer.byteLength + 3) & (~3u));
@@ -540,7 +611,7 @@ namespace gltf
 						throw std::system_error(std::make_error_code(std::errc::io_error));
 					}
 	
-					file << json.dump(2);
+					file << jsonText;
 					file.flush();
 				}
 	
@@ -573,905 +644,20 @@ namespace gltf
 			}		
         }
 
-
-		std::optional<JsonError> Save(Document const& document, std::string const& documentFilePath, bool useBinaryFormat)
-		{
-			try
-			{
-				nlohmann::json json = document;
-				return Save(std::move(json), document.buffers, documentFilePath, useBinaryFormat, GLBHeaderMagic);
-			
-				return {};
-			}
-			catch (std::exception & e)
-			{
-				return JsonError{.file=documentFilePath,.what=e.what()};
-			}		
-		}
-		
-
 #endif
     } // namespace detail
-
-     void from_json(nlohmann::json const& json, Accessor::Type & accessorType)
-    {
-        std::string type = json.get<std::string>();
-        if (type == "SCALAR")
-        {
-            accessorType = Accessor::Type::Scalar;
-        }
-        else if (type == "VEC2")
-        {
-            accessorType = Accessor::Type::Vec2;
-        }
-        else if (type == "VEC3")
-        {
-            accessorType = Accessor::Type::Vec3;
-        }
-        else if (type == "VEC4")
-        {
-            accessorType = Accessor::Type::Vec4;
-        }
-        else if (type == "MAT2")
-        {
-            accessorType = Accessor::Type::Mat2;
-        }
-        else if (type == "MAT3")
-        {
-            accessorType = Accessor::Type::Mat3;
-        }
-        else if (type == "MAT4")
-        {
-            accessorType = Accessor::Type::Mat4;
-        }
-        else
-        {
-            throw invalid_gltf_document("Unknown accessor.type value", type);
-        }
-    }
-
-     void from_json(nlohmann::json const& json, Accessor::Sparse::Values & values)
-    {
-        detail::ReadRequiredField("bufferView", json, values.bufferView);
-
-        detail::ReadOptionalField("byteOffset", json, values.byteOffset);
-
-        detail::ReadExtensionsAndExtras(json, values.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Accessor::Sparse::Indices & indices)
-    {
-        detail::ReadRequiredField("bufferView", json, indices.bufferView);
-        detail::ReadRequiredField("componentType", json, indices.componentType);
-
-        detail::ReadOptionalField("byteOffset", json, indices.byteOffset);
-
-        detail::ReadExtensionsAndExtras(json, indices.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Accessor::Sparse & sparse)
-    {
-        detail::ReadRequiredField("count", json, sparse.count);
-        detail::ReadRequiredField("indices", json, sparse.indices);
-        detail::ReadRequiredField("values", json, sparse.values);
-
-        detail::ReadExtensionsAndExtras(json, sparse.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Accessor & accessor)
-    {
-        detail::ReadRequiredField("componentType", json, accessor.componentType);
-        detail::ReadRequiredField("count", json, accessor.count);
-        detail::ReadRequiredField("type", json, accessor.type);
-
-        detail::ReadOptionalField("bufferView", json, accessor.bufferView);
-        detail::ReadOptionalField("byteOffset", json, accessor.byteOffset);
-        detail::ReadOptionalField("max", json, accessor.max);
-        detail::ReadOptionalField("min", json, accessor.min);
-        detail::ReadOptionalField("name", json, accessor.name);
-        detail::ReadOptionalField("normalized", json, accessor.normalized);
-        detail::ReadOptionalField("sparse", json, accessor.sparse);
-
-        detail::ReadExtensionsAndExtras(json, accessor.extensionsAndExtras);
-    }
-
-	 void from_json(nlohmann::json const& json, Animation::Channel::Target & animationChannelTarget)
-    {
-        detail::ReadRequiredField("path", json, animationChannelTarget.path);
-
-        detail::ReadOptionalField("node", json, animationChannelTarget.node);
-
-        detail::ReadExtensionsAndExtras(json, animationChannelTarget.extensionsAndExtras);
-    }
-
-	 void from_json(nlohmann::json const& json, Animation::Channel::Target::Path & animationTargetType)
-    {
-        std::string type = json.get<std::string>();
-        if (type == "translation")
-        {
-			animationTargetType = Animation::Channel::Target::Path::Translation;
-        }
-        else if (type == "rotation")
-        {
-			animationTargetType = Animation::Channel::Target::Path::Rotation;
-        }
-        else if (type == "scale")
-        {
-			animationTargetType = Animation::Channel::Target::Path::Scale;
-        }
-		else if (type == "weights")
-        {
-			animationTargetType = Animation::Channel::Target::Path::Weights;
-        }
-        else
-        {
-            throw invalid_gltf_document("Unknown animation.sampler.interpolation value", type);
-        }
-    }
-
-	 void from_json(nlohmann::json const& json, Animation::Channel & animationChannel)
-    {
-        detail::ReadRequiredField("sampler", json, animationChannel.sampler);
-        detail::ReadRequiredField("target", json, animationChannel.target);
-
-        detail::ReadExtensionsAndExtras(json, animationChannel.extensionsAndExtras);
-    }
-
-	 void from_json(nlohmann::json const& json, Animation::Sampler::Type & animationSamplerType)
-    {
-        std::string type = json.get<std::string>();
-        if (type == "LINEAR")
-        {
-			animationSamplerType = Animation::Sampler::Type::Linear;
-        }
-        else if (type == "STEP")
-        {
-			animationSamplerType = Animation::Sampler::Type::Step;
-        }
-        else if (type == "CUBICSPLINE")
-        {
-			animationSamplerType = Animation::Sampler::Type::CubicSpline;
-        }
-        else
-        {
-            throw invalid_gltf_document("Unknown animation.sampler.interpolation value", type);
-        }
-    }
-
-	 void from_json(nlohmann::json const& json, Animation::Sampler & animationSampler)
-    {
-        detail::ReadRequiredField("input", json, animationSampler.input);
-        detail::ReadRequiredField("output", json, animationSampler.output);
-
-        detail::ReadOptionalField("interpolation", json, animationSampler.interpolation);
-
-        detail::ReadExtensionsAndExtras(json, animationSampler.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Animation & animation)
-    {
-        detail::ReadRequiredField("channels", json, animation.channels);
-        detail::ReadRequiredField("samplers", json, animation.samplers);
-
-        detail::ReadOptionalField("name", json, animation.name);
-
-        detail::ReadExtensionsAndExtras(json, animation.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Asset & asset)
-    {
-        detail::ReadRequiredField("version", json, asset.version);
-        detail::ReadOptionalField("copyright", json, asset.copyright);
-        detail::ReadOptionalField("generator", json, asset.generator);
-        detail::ReadOptionalField("minVersion", json, asset.minVersion);
-
-        detail::ReadExtensionsAndExtras(json, asset.extensionsAndExtras);
-    }
-
-
-     void from_json(nlohmann::json const& json, BufferView & bufferView)
-    {
-        detail::ReadRequiredField("buffer", json, bufferView.buffer);
-        detail::ReadRequiredField("byteLength", json, bufferView.byteLength);
-
-        detail::ReadOptionalField("byteOffset", json, bufferView.byteOffset);
-        detail::ReadOptionalField("byteStride", json, bufferView.byteStride);
-        detail::ReadOptionalField("name", json, bufferView.name);
-        detail::ReadOptionalField("target", json, bufferView.target);
-
-        detail::ReadExtensionsAndExtras(json, bufferView.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Camera::Type & cameraType)
-    {
-        std::string type = json.get<std::string>();
-        if (type == "orthographic")
-        {
-            cameraType = Camera::Type::Orthographic;
-        }
-        else if (type == "perspective")
-        {
-            cameraType = Camera::Type::Perspective;
-        }
-        else
-        {
-            throw invalid_gltf_document("Unknown camera.type value", type);
-        }
-    }
-
-     void from_json(nlohmann::json const& json, Camera::Orthographic & camera)
-    {
-        detail::ReadRequiredField("xmag", json, camera.xmag);
-        detail::ReadRequiredField("ymag", json, camera.ymag);
-        detail::ReadRequiredField("zfar", json, camera.zfar);
-        detail::ReadRequiredField("znear", json, camera.znear);
-
-        detail::ReadExtensionsAndExtras(json, camera.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Camera::Perspective & camera)
-    {
-        detail::ReadRequiredField("yfov", json, camera.yfov);
-        detail::ReadRequiredField("znear", json, camera.znear);
-
-        detail::ReadOptionalField("aspectRatio", json, camera.aspectRatio);
-        detail::ReadOptionalField("zfar", json, camera.zfar);
-
-        detail::ReadExtensionsAndExtras(json, camera.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Camera & camera)
-    {
-        detail::ReadRequiredField("type", json, camera.type);
-
-        detail::ReadOptionalField("name", json, camera.name);
-
-        detail::ReadExtensionsAndExtras(json, camera.extensionsAndExtras);
-
-        if (camera.type == Camera::Type::Perspective)
-        {
-            detail::ReadRequiredField("perspective", json, camera.perspective);
-        }
-        else if (camera.type == Camera::Type::Orthographic)
-        {
-            detail::ReadRequiredField("orthographic", json, camera.orthographic);
-        }
-	}
-
-     void from_json(nlohmann::json const& json, Image & image)
-    {
-        detail::ReadOptionalField("bufferView", json, image.bufferView);
-        detail::ReadOptionalField("mimeType", json, image.mimeType);
-        detail::ReadOptionalField("name", json, image.name);
-        detail::ReadOptionalField("uri", json, image.uri);
-
-		auto decoded = detail::DecodeUriReference(image.uri);
-		if (!decoded)
-		{
-			throw invalid_gltf_document("Malformed percent-encoding in image.uri", image.uri);
-		}
-		image.uri = std::move(*decoded);
-
-        detail::ReadExtensionsAndExtras(json, image.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Material::AlphaMode & materialAlphaMode)
-    {
-        std::string alphaMode = json.get<std::string>();
-        if (alphaMode == "OPAQUE")
-        {
-            materialAlphaMode = Material::AlphaMode::Opaque;
-        }
-        else if (alphaMode == "MASK")
-        {
-            materialAlphaMode = Material::AlphaMode::Mask;
-        }
-        else if (alphaMode == "BLEND")
-        {
-            materialAlphaMode = Material::AlphaMode::Blend;
-        }
-        else
-        {
-            throw invalid_gltf_document("Unknown material.alphaMode value", alphaMode);
-        }
-    }
-
-    void from_json(nlohmann::json const& json, Material::Texture & materialTexture)
-    {
-        detail::ReadRequiredField("index", json, materialTexture.index);
-        detail::ReadOptionalField("texCoord", json, materialTexture.texCoord);
-
-        detail::ReadExtensionsAndExtras(json, materialTexture.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Material::NormalTexture & materialTexture)
-    {
-        from_json(json, static_cast<Material::Texture &>(materialTexture));
-        detail::ReadOptionalField("scale", json, materialTexture.scale);
-
-        detail::ReadExtensionsAndExtras(json, materialTexture.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Material::OcclusionTexture & materialTexture)
-    {
-        from_json(json, static_cast<Material::Texture &>(materialTexture));
-        detail::ReadOptionalField("strength", json, materialTexture.strength);
-
-        detail::ReadExtensionsAndExtras(json, materialTexture.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Material::PBRMetallicRoughness & pbrMetallicRoughness)
-    {
-        detail::ReadOptionalField("baseColorFactor", json, pbrMetallicRoughness.baseColorFactor);
-        detail::ReadOptionalField("baseColorTexture", json, pbrMetallicRoughness.baseColorTexture);
-        detail::ReadOptionalField("metallicFactor", json, pbrMetallicRoughness.metallicFactor);
-        detail::ReadOptionalField("metallicRoughnessTexture", json, pbrMetallicRoughness.metallicRoughnessTexture);
-        detail::ReadOptionalField("roughnessFactor", json, pbrMetallicRoughness.roughnessFactor);
-
-        detail::ReadExtensionsAndExtras(json, pbrMetallicRoughness.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Material & material)
-    {
-        detail::ReadOptionalField("alphaMode", json, material.alphaMode);
-        detail::ReadOptionalField("alphaCutoff", json, material.alphaCutoff);
-        detail::ReadOptionalField("doubleSided", json, material.doubleSided);
-        detail::ReadOptionalField("emissiveFactor", json, material.emissiveFactor);
-        detail::ReadOptionalField("emissiveTexture", json, material.emissiveTexture);
-        detail::ReadOptionalField("name", json, material.name);
-        detail::ReadOptionalField("normalTexture", json, material.normalTexture);
-        detail::ReadOptionalField("occlusionTexture", json, material.occlusionTexture);
-        detail::ReadOptionalField("pbrMetallicRoughness", json, material.pbrMetallicRoughness);
-
-        detail::ReadExtensionsAndExtras(json, material.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Mesh & mesh)
-    {
-        detail::ReadRequiredField("primitives", json, mesh.primitives);
-
-        detail::ReadOptionalField("name", json, mesh.name);
-        detail::ReadOptionalField("weights", json, mesh.weights);
-
-        detail::ReadExtensionsAndExtras(json, mesh.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Node & node)
-    {
-        detail::ReadOptionalField("camera", json, node.camera);
-        detail::ReadOptionalField("children", json, node.children);
-        detail::ReadOptionalField("matrix", json, node.matrix);
-        detail::ReadOptionalField("mesh", json, node.mesh);
-        detail::ReadOptionalField("name", json, node.name);
-        detail::ReadOptionalField("rotation", json, node.rotation);
-        detail::ReadOptionalField("scale", json, node.scale);
-        detail::ReadOptionalField("skin", json, node.skin);
-        detail::ReadOptionalField("translation", json, node.translation);
-
-        detail::ReadExtensionsAndExtras(json, node.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Primitive & primitive)
-    {
-        detail::ReadRequiredField("attributes", json, primitive.attributes);
-
-        detail::ReadOptionalField("indices", json, primitive.indices);
-        detail::ReadOptionalField("material", json, primitive.material);
-        detail::ReadOptionalField("mode", json, primitive.mode);
-        detail::ReadOptionalField("targets", json, primitive.targets);
-
-        detail::ReadExtensionsAndExtras(json, primitive.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Sampler & sampler)
-    {
-        detail::ReadOptionalField("magFilter", json, sampler.magFilter);
-        detail::ReadOptionalField("minFilter", json, sampler.minFilter);
-        detail::ReadOptionalField("name", json, sampler.name);
-        detail::ReadOptionalField("wrapS", json, sampler.wrapS);
-        detail::ReadOptionalField("wrapT", json, sampler.wrapT);
-
-        detail::ReadExtensionsAndExtras(json, sampler.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Scene & scene)
-    {
-        detail::ReadOptionalField("name", json, scene.name);
-        detail::ReadOptionalField("nodes", json, scene.nodes);
-
-        detail::ReadExtensionsAndExtras(json, scene.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Skin & skin)
-    {
-        detail::ReadRequiredField("joints", json, skin.joints);
-
-        detail::ReadOptionalField("inverseBindMatrices", json, skin.inverseBindMatrices);
-        detail::ReadOptionalField("name", json, skin.name);
-        detail::ReadOptionalField("skeleton", json, skin.skeleton);
-
-        detail::ReadExtensionsAndExtras(json, skin.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Texture & texture)
-    {
-        detail::ReadOptionalField("name", json, texture.name);
-        detail::ReadOptionalField("sampler", json, texture.sampler);
-        detail::ReadOptionalField("source", json, texture.source);
-#ifdef 	CHEETAH
-		detail::ReadOptionalField("texCoords", json, texture.texCoords);
-#endif
-
-        detail::ReadExtensionsAndExtras(json, texture.extensionsAndExtras);
-    }
-
-     void from_json(nlohmann::json const& json, Document & document)
-    {
-        detail::ReadRequiredField("asset", json, document.asset);
-
-        detail::ReadOptionalField("accessors", json, document.accessors);
-        detail::ReadOptionalField("animations", json, document.animations);
-        detail::ReadOptionalField("buffers", json, document.buffers);
-        detail::ReadOptionalField("bufferViews", json, document.bufferViews);
-        detail::ReadOptionalField("cameras", json, document.cameras);
-        detail::ReadOptionalField("materials", json, document.materials);
-        detail::ReadOptionalField("meshes", json, document.meshes);
-        detail::ReadOptionalField("nodes", json, document.nodes);
-        detail::ReadOptionalField("images", json, document.images);
-        detail::ReadOptionalField("samplers", json, document.samplers);
-        detail::ReadOptionalField("scene", json, document.scene);
-        detail::ReadOptionalField("scenes", json, document.scenes);
-        detail::ReadOptionalField("skins", json, document.skins);
-        detail::ReadOptionalField("textures", json, document.textures);
-
-        detail::ReadOptionalField("extensionsUsed", json, document.extensionsUsed);
-        detail::ReadOptionalField("extensionsRequired", json, document.extensionsRequired);
-        detail::ReadExtensionsAndExtras(json, document.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Accessor::ComponentType const& accessorComponentType)
-    {
-        if (accessorComponentType == Accessor::ComponentType::None)
-        {
-            throw invalid_gltf_document("Unknown accessor.componentType value");
-        }
-
-        json = static_cast<uint16_t>(accessorComponentType);
-    }
-
-     void to_json(nlohmann::json & json, Accessor::Type const& accessorType)
-    {
-        switch (accessorType)
-        {
-        case Accessor::Type::Scalar:
-            json = "SCALAR";
-            break;
-        case Accessor::Type::Vec2:
-            json = "VEC2";
-            break;
-        case Accessor::Type::Vec3:
-            json = "VEC3";
-            break;
-        case Accessor::Type::Vec4:
-            json = "VEC4";
-            break;
-        case Accessor::Type::Mat2:
-            json = "MAT2";
-            break;
-        case Accessor::Type::Mat3:
-            json = "MAT3";
-            break;
-        case Accessor::Type::Mat4:
-            json = "MAT4";
-            break;
-        default:
-            throw invalid_gltf_document("Unknown accessor.type value");
-        }
-    }
-
-     void to_json(nlohmann::json & json, Accessor::Sparse::Values const& values)
-    {
-        //	Sparse-class sweep: from_json requires bufferView here; only the
-        //	default-sentinel VALUE was ever skip-written, never the field.
-        detail::WriteRequiredField("bufferView", json, values.bufferView);
-        detail::WriteField("byteOffset", json, values.byteOffset, {});
-        detail::WriteExtensions(json, values.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Accessor::Sparse::Indices const& indices)
-    {
-        detail::WriteRequiredField("componentType", json, indices.componentType);
-        detail::WriteRequiredField("bufferView", json, indices.bufferView);
-        detail::WriteField("byteOffset", json, indices.byteOffset, {});
-        detail::WriteExtensions(json, indices.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Accessor::Sparse const& sparse)
-    {
-        detail::WriteRequiredField("count", json, sparse.count);
-        detail::WriteField("indices", json, sparse.indices);
-        detail::WriteField("values", json, sparse.values);
-        detail::WriteExtensions(json, sparse.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Accessor const& accessor)
-    {
-        detail::WriteField("bufferView", json, accessor.bufferView, -1);
-        detail::WriteField("byteOffset", json, accessor.byteOffset, {});
-        detail::WriteRequiredField("componentType", json, accessor.componentType);
-        detail::WriteRequiredField("count", json, accessor.count);
-        detail::WriteField("max", json, accessor.max);
-        detail::WriteField("min", json, accessor.min);
-        detail::WriteField("name", json, accessor.name);
-        detail::WriteField("normalized", json, accessor.normalized, false);
-        detail::WriteField("sparse", json, accessor.sparse);
-        detail::WriteRequiredField("type", json, accessor.type);
-        detail::WriteExtensions(json, accessor.extensionsAndExtras);
-    }
-
-	 void to_json(nlohmann::json & json, Animation::Channel::Target::Path const& animationTargetPath)
-    {
-        switch (animationTargetPath)
-        {
-		case Animation::Channel::Target::Path::Translation:
-            json = "translation";
-            break;
-		case Animation::Channel::Target::Path::Rotation:
-            json = "rotation";
-            break;
-		case Animation::Channel::Target::Path::Scale:
-            json = "scale";
-            break;
-		case Animation::Channel::Target::Path::Weights:
-            json = "weights";
-            break;
-		default:
-            throw invalid_gltf_document("Unknown animation.targetPath value");
-        }
-    }
-
-	 void to_json(nlohmann::json & json, Animation::Channel::Target const& animationChannelTarget)
-    {
-        detail::WriteField("node", json, animationChannelTarget.node, -1);
-		detail::WriteRequiredField("path", json, animationChannelTarget.path);
-        detail::WriteExtensions(json, animationChannelTarget.extensionsAndExtras);
-    }
-
-	 void to_json(nlohmann::json & json, Animation::Channel const& animationChannel)
-    {
-        detail::WriteRequiredField("sampler", json, animationChannel.sampler);
-        detail::WriteField("target", json, animationChannel.target);
-        detail::WriteExtensions(json, animationChannel.extensionsAndExtras);
-    }
-
-	 void to_json(nlohmann::json & json, Animation::Sampler::Type const& animationSamplerType)
-    {
-        switch (animationSamplerType)
-        {
-		case Animation::Sampler::Type::Linear:
-            json = "LINEAR";
-            break;
-		case Animation::Sampler::Type::Step:
-            json = "STEP";
-            break;
-		case Animation::Sampler::Type::CubicSpline:
-            json = "CUBICSPLINE";
-            break;
-        }
-    }
-
-	 void to_json(nlohmann::json & json, Animation::Sampler const& animationSampler)
-    {
-        detail::WriteRequiredField("input", json, animationSampler.input);
-		detail::WriteField("interpolation", json, animationSampler.interpolation, Animation::Sampler::Type::Linear);
-        detail::WriteRequiredField("output", json, animationSampler.output);
-        detail::WriteExtensions(json, animationSampler.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Animation const& animation)
-    {
-        //	from_json requires both (ReadRequiredField) -- a zero-channel
-        //	animation (an authored rest-pose placeholder) is spec-valid but
-        //	WriteField's skip-if-empty made it unreadable by this same loader.
-        detail::WriteRequiredField("channels", json, animation.channels);
-        detail::WriteField("name", json, animation.name);
-        detail::WriteRequiredField("samplers", json, animation.samplers);
-        detail::WriteExtensions(json, animation.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Asset const& asset)
-    {
-        detail::WriteField("copyright", json, asset.copyright);
-        detail::WriteField("generator", json, asset.generator);
-        detail::WriteField("minVersion", json, asset.minVersion);
-        detail::WriteRequiredField("version", json, asset.version);
-        detail::WriteExtensions(json, asset.extensionsAndExtras);
-    }
-
-	 void from_json(nlohmann::json const& json, Buffer & buffer)
-    {
-        detail::ReadRequiredField("byteLength", json, buffer.byteLength);
-
-        detail::ReadOptionalField("name", json, buffer.name);
-		detail::ReadOptionalField("uri", json, buffer.uri);
-
-		auto decoded = detail::DecodeUriReference(buffer.uri);
-		if (!decoded)
-		{
-			throw invalid_gltf_document("Malformed percent-encoding in buffer.uri", buffer.uri);
-		}
-		buffer.uri = std::move(*decoded);
-
-        detail::ReadExtensionsAndExtras(json, buffer.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Buffer const& buffer)
-    {
-        detail::WriteRequiredField("byteLength", json, buffer.byteLength);
-        detail::WriteField("name", json, buffer.name);
-        detail::WriteField("uri", json, buffer.uri);
-        detail::WriteExtensions(json, buffer.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, BufferView const& bufferView)
-    {
-        detail::WriteRequiredField("buffer", json, bufferView.buffer);
-        detail::WriteRequiredField("byteLength", json, bufferView.byteLength);
-        detail::WriteField("byteOffset", json, bufferView.byteOffset, {});
-        detail::WriteField("byteStride", json, bufferView.byteStride, {});
-        detail::WriteField("name", json, bufferView.name);
-        detail::WriteField("target", json, bufferView.target, BufferView::TargetType::None);
-        detail::WriteExtensions(json, bufferView.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Camera::Type const& cameraType)
-    {
-        switch (cameraType)
-        {
-        case Camera::Type::Orthographic:
-            json = "orthographic";
-            break;
-        case Camera::Type::Perspective:
-            json = "perspective";
-            break;
-        default:
-            throw invalid_gltf_document("Unknown camera.type value");
-        }
-    }
-
-     void to_json(nlohmann::json & json, Camera::Orthographic const& camera)
-    {
-        detail::WriteRequiredField("xmag", json, camera.xmag);
-        detail::WriteRequiredField("ymag", json, camera.ymag);
-        detail::WriteRequiredField("zfar", json, camera.zfar);
-        detail::WriteRequiredField("znear", json, camera.znear);
-        detail::WriteExtensions(json, camera.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Camera::Perspective const& camera)
-    {
-        detail::WriteField("aspectRatio", json, camera.aspectRatio, {});
-        detail::WriteRequiredField("yfov", json, camera.yfov);
-        //	zfar's unset sentinel is NaN (gltf.h), not 0 -- WriteField's `!=
-        //	defaultValue` is true for NaN against ANY float, so the 4-arg
-        //	form here would always write it (as JSON null); check isnan.
-        if(!std::isnan(camera.zfar))
-            json["zfar"] = camera.zfar;
-        detail::WriteRequiredField("znear", json, camera.znear);
-        detail::WriteExtensions(json, camera.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Camera const& camera)
-    {
-        detail::WriteField("name", json, camera.name);
-        detail::WriteRequiredField("type", json, camera.type);
-        detail::WriteExtensions(json, camera.extensionsAndExtras);
-
-        if (camera.type == Camera::Type::Perspective)
-        {
-            detail::WriteField("perspective", json, camera.perspective);
-        }
-        else if (camera.type == Camera::Type::Orthographic)
-        {
-            detail::WriteField("orthographic", json, camera.orthographic);
-        }
-    }
-
-     void to_json(nlohmann::json & json, Image const& image)
-    {
-        detail::WriteField("bufferView", json, image.bufferView, image.uri.empty() ? -1 : 0); // bufferView or uri need to be written; even if default 0
-        detail::WriteField("mimeType", json, image.mimeType);
-        detail::WriteField("name", json, image.name);
-        detail::WriteField("uri", json, image.uri);
-        detail::WriteExtensions(json, image.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Material::AlphaMode const& materialAlphaMode)
-    {
-        switch (materialAlphaMode)
-        {
-        case Material::AlphaMode::Opaque:
-            json = "OPAQUE";
-            break;
-        case Material::AlphaMode::Mask:
-            json = "MASK";
-            break;
-        case Material::AlphaMode::Blend:
-            json = "BLEND";
-            break;
-        }
-    }
-
-    void to_json(nlohmann::json & json, Material::Texture const& materialTexture)
-    {
-        detail::WriteField("index", json, materialTexture.index, -1);
-        detail::WriteField("texCoord", json, materialTexture.texCoord, 0);
-        detail::WriteExtensions(json, materialTexture.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Material::NormalTexture const& materialTexture)
-    {
-        to_json(json, static_cast<Material::Texture const&>(materialTexture));
-        detail::WriteField("scale", json, materialTexture.scale, defaults::IdentityScalar);
-        detail::WriteExtensions(json, materialTexture.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Material::OcclusionTexture const& materialTexture)
-    {
-        to_json(json, static_cast<Material::Texture const&>(materialTexture));
-        detail::WriteField("strength", json, materialTexture.strength, defaults::IdentityScalar);
-        detail::WriteExtensions(json, materialTexture.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Material::PBRMetallicRoughness const& pbrMetallicRoughness)
-    {
-        detail::WriteField("baseColorFactor", json, pbrMetallicRoughness.baseColorFactor, defaults::IdentityVec4);
-        detail::WriteField("baseColorTexture", json, pbrMetallicRoughness.baseColorTexture);
-        detail::WriteField("metallicFactor", json, pbrMetallicRoughness.metallicFactor, defaults::IdentityScalar);
-        detail::WriteField("metallicRoughnessTexture", json, pbrMetallicRoughness.metallicRoughnessTexture);
-        detail::WriteField("roughnessFactor", json, pbrMetallicRoughness.roughnessFactor, defaults::IdentityScalar);
-        detail::WriteExtensions(json, pbrMetallicRoughness.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Material const& material)
-    {
-        detail::WriteField("alphaCutoff", json, material.alphaCutoff, defaults::MaterialAlphaCutoff);
-        detail::WriteField("alphaMode", json, material.alphaMode, Material::AlphaMode::Opaque);
-        detail::WriteField("doubleSided", json, material.doubleSided, defaults::MaterialDoubleSided);
-        detail::WriteField("emissiveTexture", json, material.emissiveTexture);
-        detail::WriteField("emissiveFactor", json, material.emissiveFactor, defaults::NullVec3);
-        detail::WriteField("name", json, material.name);
-        detail::WriteField("normalTexture", json, material.normalTexture);
-        detail::WriteField("occlusionTexture", json, material.occlusionTexture);
-        detail::WriteField("pbrMetallicRoughness", json, material.pbrMetallicRoughness);
-
-        detail::WriteExtensions(json, material.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Mesh const& mesh)
-    {
-        detail::WriteField("name", json, mesh.name);
-        //	from_json requires this (ReadRequiredField) -- same asymmetry as
-        //	Animation's channels/samplers.
-        detail::WriteRequiredField("primitives", json, mesh.primitives);
-        detail::WriteField("weights", json, mesh.weights);
-        detail::WriteExtensions(json, mesh.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Node const& node)
-    {
-        detail::WriteField("camera", json, node.camera, -1);
-        detail::WriteField("children", json, node.children);
-        detail::WriteField("matrix", json, node.matrix, defaults::IdentityMatrix);
-        detail::WriteField("mesh", json, node.mesh, -1);
-        detail::WriteField("name", json, node.name);
-        detail::WriteField("rotation", json, node.rotation, defaults::IdentityRotation);
-        detail::WriteField("scale", json, node.scale, defaults::IdentityVec3);
-        detail::WriteField("skin", json, node.skin, -1);
-        detail::WriteField("translation", json, node.translation, defaults::NullVec3);
-        detail::WriteField("weights", json, node.weights);
-        detail::WriteExtensions(json, node.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Primitive const& primitive)
-    {
-        //	from_json requires this (ReadRequiredField) -- same asymmetry.
-        detail::WriteRequiredField("attributes", json, primitive.attributes);
-        detail::WriteField("indices", json, primitive.indices, -1);
-        detail::WriteField("material", json, primitive.material, -1);
-        detail::WriteField("mode", json, primitive.mode, Primitive::Mode::Triangles);
-        detail::WriteField("targets", json, primitive.targets);
-        detail::WriteExtensions(json, primitive.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Sampler const& sampler)
-    {
-        if (!sampler.empty())
-        {
-            detail::WriteField("name", json, sampler.name);
-            detail::WriteField("magFilter", json, sampler.magFilter, Sampler::MagFilter::None);
-            detail::WriteField("minFilter", json, sampler.minFilter, Sampler::MinFilter::None);
-            detail::WriteField("wrapS", json, sampler.wrapS, Sampler::WrappingMode::Repeat);
-            detail::WriteField("wrapT", json, sampler.wrapT, Sampler::WrappingMode::Repeat);
-            detail::WriteExtensions(json, sampler.extensionsAndExtras);
-        }
-        else
-        {
-            // If a sampler is completely empty we still need to write out an empty object for the encompassing array...
-            json = nlohmann::json::object();
-        }
-    }
-
-     void to_json(nlohmann::json & json, Scene const& scene)
-    {
-        detail::WriteField("name", json, scene.name);
-        detail::WriteField("nodes", json, scene.nodes);
-        detail::WriteExtensions(json, scene.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Skin const& skin)
-    {
-        detail::WriteField("inverseBindMatrices", json, skin.inverseBindMatrices, -1);
-        detail::WriteField("name", json, skin.name);
-        detail::WriteField("skeleton", json, skin.skeleton, -1);
-        //	from_json requires this (ReadRequiredField) -- same asymmetry.
-        detail::WriteRequiredField("joints", json, skin.joints);
-        detail::WriteExtensions(json, skin.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Texture const& texture)
-    {
-        detail::WriteField("name", json, texture.name);
-        detail::WriteField("sampler", json, texture.sampler, -1);
-        detail::WriteField("source", json, texture.source, -1);
-#ifdef 	CHEETAH
-		detail::WriteField("texCoords", json, texture.texCoords, -1);
-#endif
-
-        detail::WriteExtensions(json, texture.extensionsAndExtras);
-    }
-
-     void to_json(nlohmann::json & json, Document const& document)
-    {
-        detail::WriteField("accessors", json, document.accessors);
-        detail::WriteField("animations", json, document.animations);
-        detail::WriteField("asset", json, document.asset);
-        detail::WriteField("buffers", json, document.buffers);
-        detail::WriteField("bufferViews", json, document.bufferViews);
-        detail::WriteField("cameras", json, document.cameras);
-        detail::WriteField("images", json, document.images);
-        detail::WriteField("materials", json, document.materials);
-        detail::WriteField("meshes", json, document.meshes);
-        detail::WriteField("nodes", json, document.nodes);
-        detail::WriteField("samplers", json, document.samplers);
-        detail::WriteField("scene", json, document.scene, -1);
-        detail::WriteField("scenes", json, document.scenes);
-        detail::WriteField("skins", json, document.skins);
-        detail::WriteField("textures", json, document.textures);
-
-        detail::WriteField("extensionsUsed", json, document.extensionsUsed);
-        detail::WriteField("extensionsRequired", json, document.extensionsRequired);
-        detail::WriteExtensions(json, document.extensionsAndExtras);
-    }
 
     tl::expected<Document, JsonError> LoadFromText(std::string const& documentFilePath, bool skip_buffers, ReadQuotas const& readQuotas)
     {
         try
         {
-			nlohmann::json json;
+            std::ifstream file(documentFilePath);
+            if (!file.is_open())
             {
-                std::ifstream file(documentFilePath);
-                if (!file.is_open())
-                {
-                    throw std::system_error(std::make_error_code(std::errc::no_such_file_or_directory));
-                }
-
-                file >> json;
+                throw std::system_error(std::make_error_code(std::errc::no_such_file_or_directory));
             }
 
-            auto doc = detail::Create(json, { detail::GetDocumentRootPath(documentFilePath), readQuotas }, skip_buffers);
-			doc.name = documentFilePath;
-			return doc;
+            return detail::Create(detail::ReadText(file), false, { detail::GetDocumentRootPath(documentFilePath), readQuotas }, documentFilePath, skip_buffers);
         }
         catch (std::exception & e)
         {
@@ -1498,46 +684,22 @@ namespace gltf
         std::vector<std::byte> owned = std::move(binary);
         try
         {
-            if (owned.size() < detail::HeaderSize)
-            {
-                throw invalid_gltf_document("Invalid GLB header");
-            }
-
-            detail::GLBHeader header;
-            std::memcpy(&header, &owned[0], detail::HeaderSize);
-
-            // 64-bit sums: a hostile chunkLength near UINT32_MAX must not wrap past
-            // the checks, and header.length is only a claim until held against the
-            // bytes actually read.
-            bool const isCbor = (header.magic == detail::GLBHeaderMagicCBOR);
-            if ((!isCbor && header.magic != detail::GLBHeaderMagic) ||
-                header.jsonHeader.chunkType != detail::GLBChunkJSON ||
-                header.length > owned.size() ||
-                uint64_t{header.jsonHeader.chunkLength} + detail::HeaderSize > header.length)
+            auto const header = detail::ReadHeader(owned);
+            bool const isCbor = header && header->magic == detail::GLBHeaderMagicCBOR;
+            if (!header || (!isCbor && header->magic != detail::GLBHeaderMagic))
             {
                 throw invalid_gltf_document("Invalid GLB header");
             }
 
             // Only the structural decode differs; BIN framing (DataContext.binaryOffset
             // below) is identical for both, since chunkLength is the structural chunk's
-            // byte count either way. chunkLength is padded up to a 4-byte boundary (to
-            // keep the following BIN chunk aligned), so the CBOR range can end in up to
-            // 3 NUL pad bytes; strict=false lets from_cbor stop at the CBOR value's end
-            // instead of rejecting the trailing pad. (JSON's pad is whitespace, which
-            // its parser already ignores.)
-            nlohmann::json structural = isCbor
-                ? nlohmann::json::from_cbor(reinterpret_cast<uint8_t const*>(owned.data()) + detail::HeaderSize,
-                                            reinterpret_cast<uint8_t const*>(owned.data()) + detail::HeaderSize + header.jsonHeader.chunkLength,
-                                            /*strict*/ false)
-                : nlohmann::json::parse(std::string_view(reinterpret_cast<char const*>(owned.data()) + detail::HeaderSize, header.jsonHeader.chunkLength));
-
-            auto doc = detail::Create(
-                std::move(structural),
-                { detail::GetDocumentRootPath(documentFilePath), readQuotas, owned, header.jsonHeader.chunkLength + detail::HeaderSize },
-				skip_buffers);
-
-			doc.name = documentFilePath;
-			return doc;
+            // byte count either way.
+            return detail::Create(
+                detail::StructureChunk(owned, *header),
+                isCbor,
+                { detail::GetDocumentRootPath(documentFilePath), readQuotas, owned, header->jsonHeader.chunkLength + detail::HeaderSize },
+                documentFilePath,
+                skip_buffers);
         }
         catch (std::exception & e)
         {
@@ -1629,14 +791,7 @@ namespace gltf
 	{	
 		try
 		{
-			nlohmann::json json;
-            {
-                input >> json;
-            }
-
-			auto doc = detail::Create(json, { (documentRootPath), readQuotas }, false);
-			doc.name = documentRootPath;
-			return doc;
+			return detail::Create(detail::ReadText(input), false, { documentRootPath, readQuotas }, documentRootPath, false);
         }
         catch (std::exception & e)
         {
@@ -1682,9 +837,22 @@ namespace gltf
 	{
 		try
 		{
+			for (Accessor const& accessor : document.accessors)
+			{
+				if (accessor.componentType == Accessor::ComponentType::None ||
+				    (!accessor.sparse.empty() && accessor.sparse.indices.componentType == Accessor::ComponentType::None))
+				{
+					throw invalid_gltf_document("Unknown accessor.componentType value");
+				}
+			}
+
 			// There is no way to check if an ostream has been opened in binary mode or not. Just checking
 			// if it's "good" is the best we can do from here...
-			nlohmann::json json = document;
+			std::string structure; // CBOR bytes or JSON text
+			if (auto error = detail::WriteStructure(&document, kDocumentSet, useBinaryFormat && useCbor, !useBinaryFormat, structure, documentRootPath))
+			{
+				return error;
+			}
 
 			std::size_t externalBufferIndex = 0;
 			if (useBinaryFormat)
@@ -1693,12 +861,7 @@ namespace gltf
 										  2, 0, { 0, detail::GLBChunkJSON } };
 				detail::ChunkHeader binHeader{ 0, detail::GLBChunkBIN };
 
-				// Structural chunk: CBOR bytes or JSON text.
-				std::vector<uint8_t> cborBytes;
-				std::string          jsonText;
-				uint32_t             structuralLen;
-				if (useCbor) { cborBytes = nlohmann::json::to_cbor(json); structuralLen = static_cast<uint32_t>(cborBytes.size()); }
-				else         { jsonText  = json.dump();                    structuralLen = static_cast<uint32_t>(jsonText.length()); }
+				const uint32_t structuralLen = static_cast<uint32_t>(structure.size());
 
 				// A structural-only document (no buffers) still saves: the .glb has an
 				// empty BIN chunk rather than indexing a buffer that doesn't exist.
@@ -1716,16 +879,9 @@ namespace gltf
 				constexpr std::array<char, 3> nulls = { 0, 0, 0 };
 
 				output.write(reinterpret_cast<char *>(&header), detail::HeaderSize);
-				if (useCbor)
-				{
-					output.write(reinterpret_cast<char const *>(cborBytes.data()), structuralLen);
-					output.write(&nulls[0], headerPadding);   // pad CBOR with zeros, never spaces
-				}
-				else
-				{
-					output.write(jsonText.c_str(), structuralLen);
-					output.write(&spaces[0], headerPadding);  // JSON pads with spaces (valid whitespace)
-				}
+				output.write(structure.data(), structuralLen);
+				// CBOR pads with zeros, never spaces; JSON pads with spaces (valid whitespace)
+				output.write(useCbor ? &nulls[0] : &spaces[0], headerPadding);
 				output.write(reinterpret_cast<char *>(&binHeader), detail::ChunkHeaderSize);
 				if (hasBuffer)
 				{
@@ -1738,7 +894,7 @@ namespace gltf
 			}
 			else
 			{
-				output << json.dump(2);
+				output << structure;
 			}
 			
 			// The glTF 2.0 spec allows a document to have more than 1 buffer. However, only the first one will be included in the .glb

@@ -3,21 +3,19 @@
 #include <array>
 #include <vector>
 
+namespace Schema { struct Set; }
+
 namespace KRE
 {
 
 struct Transform
 {
-	// Match the omission sentinels in kre_rintintin.cpp's WriteOptField calls --
-	// an omitted field must round-trip to this default, not to garbage.
 	std::array<float, 4> rotation{0, 0, 0, 1};
 	std::array<float, 3> translation{0, 0, 0};
 	std::array<float, 3> scaling{1, 1, 1};
 
-	// Disagrees with the sentinel above -- {1,0,0,0} here, {0,0,0,1} there --
-	// so a default-constructed Transform is not empty(). Nothing calls it:
-	// to_json goes through WriteOptField, and WriteField's own .empty() test
-	// lands on the enclosing std::vector.
+	// Disagrees with the default above -- {1,0,0,0} here, {0,0,0,1} there --
+	// so a default-constructed Transform is not empty(). Nothing calls it.
 	inline bool empty() const
 	{ 
 		return scaling == std::array<float, 3>{1.f, 1.f, 1.f} 
@@ -58,6 +56,8 @@ struct RinTinTin
 	
 	inline bool empty() const { return metrics.empty() && eigenDecompositions.empty() && orientedBoundedBoxes.empty(); } 
 };
+
+extern const Schema::Set kRinTinTinSet;
 
 }
 

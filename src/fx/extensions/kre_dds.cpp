@@ -1,6 +1,5 @@
 #include "kre_dds.h"
-#include "fx/gltf.h"
-#include <loguru/loguru.hpp>
+#include "fx/gltf_tables.h"
 #include <optional>
 #include <string_view>
 
@@ -27,52 +26,6 @@ std::optional<DdsStorage> StorageFromMime(std::string_view mime)
 	if(mime == "image/dds+lz4")  return DdsStorage::Lz4;
 	if(mime == "image/dds+lz4x") return DdsStorage::DeinterleavedLz4;
 	return std::nullopt;
-}
-
-void to_json(nlohmann::json & json, texture_dds const& db)
-{
-	fx::gltf::detail::WriteField("source", json, db.source, -1);
-	fx::gltf::detail::WriteField("uncompressedSize", json, db.uncompressedSize, 0u);
-	fx::gltf::detail::WriteField("storage", json, std::string(MimeForStorage(db.storage)),
-	                             std::string(MimeForStorage(DdsStorage::Raw)));
-	//	NOT WriteField-with-default: that drops an explicitly authored identity,
-	//	which is a real instruction (see texture_dds::swizzle). Presence in the
-	//	json IS the presence flag.
-	if(db.swizzle)
-		json["swizzle"] = *db.swizzle;
-}
-
-void from_json(const nlohmann::json & json, texture_dds & db)
-{
-	fx::gltf::detail::ReadRequiredField("source", json, db.source);
-	fx::gltf::detail::ReadOptionalField("uncompressedSize", json, db.uncompressedSize);
-
-	std::string storage = MimeForStorage(db.storage);
-	fx::gltf::detail::ReadOptionalField("storage", json, storage);
-
-	if(auto parsed = StorageFromMime(storage))
-		db.storage = *parsed;
-	else
-		LOG_F(WARNING, "KRE_texture_dds: unrecognised storage \"%s\"; treating as Raw "
-		      "(source %d) -- a hand-edited or corrupted file", storage.c_str(), db.source);
-
-	//	Not ReadOptionalField: it reports that the KEY was there, not that it parsed,
-	//	and an ENGAGED swizzle means "suppress the format-derived remap" -- so a
-	//	malformed mask would give a hand-broken file a THIRD behaviour instead of
-	//	the one it had before the edit.
-	auto it = json.find("swizzle");
-
-	if(it != json.end() && it->is_string())
-	{
-		auto mask = it->get<std::string>();
-
-		if(auto parsed = ParseMask(mask))
-			db.swizzle = *parsed;
-		else
-			LOG_F(WARNING, "KRE_texture_dds: swizzle mask \"%s\" is not a "
-			      "[01rgbaRGBA]{3,4} permutation (source %d); ignored, and the "
-			      "format's own remap applies", mask.c_str(), db.source);
-	}
 }
 
 }
@@ -117,9 +70,9 @@ bool CharToSwizzle(char c, Rhi::ComponentSwizzle& out)
 namespace KRE
 {
 
-//	Exposed rather than folded into Rhi::from_json: the sidecar parser needs the
-//	same spelling with a real error on failure, and a second implementation of a
-//	permutation parser is exactly how two spellings drift apart.
+//	Exposed because the sidecar parser needs the same spelling with a real error on
+//	failure, and a second implementation of a permutation parser is exactly how two
+//	spellings drift apart.
 std::optional<Rhi::ComponentMapping> ParseMask(std::string_view mask)
 {
 	std::string s(mask);
@@ -139,40 +92,69 @@ std::optional<Rhi::ComponentMapping> ParseMask(std::string_view mask)
 	return out;
 }
 
-}  // namespace KRE
-
-// to_json/from_json for Rhi::ComponentMapping live in Rhi's own namespace -- ADL
-// resolves them from that namespace, not from KRE, since ComponentMapping is a
-// Rhi type. KRE::texture_dds::swizzle serializes through these transitively.
-namespace Rhi
+namespace
 {
 
-void to_json(nlohmann::json& json, ComponentMapping const& db)
-{
-	char buf[5] = { SwizzleToChar(db.r), SwizzleToChar(db.g),
-	                SwizzleToChar(db.b), SwizzleToChar(db.a), 0 };
-	json = std::string(buf);
-}
-
-void from_json(nlohmann::json const& json, ComponentMapping& db)
-{
-	//	A malformed mask keeps the identity rather than guessing which channels
-	//	the author meant. The repackager rejects the file before it can be
-	//	written this way; reaching here means a hand-edited asset.
-	std::string mask = json.get<std::string>();
-
-	if(auto parsed = KRE::ParseMask(mask))
+//	Both codecs refuse what they do not know, and their rows skip it with a warning: an unknown
+//	storage stays Raw, and a malformed mask stays disengaged, so a hand-broken file keeps the
+//	format's own remap rather than gaining a third behaviour.
+const Schema::TextCodec k_storage{
+	[](std::string_view text, void* out)
 	{
-		db = *parsed;
-		return;
-	}
+		auto const parsed = StorageFromMime(text);
+		if(parsed)
+		{
+			*static_cast<DdsStorage*>(out) = *parsed;
+		}
+		return parsed.has_value();
+	},
+	[](void const* in, std::string& out)
+	{
+		out = MimeForStorage(*static_cast<DdsStorage const*>(in));
+	},
+	"KRE_texture_dds storage"
+};
 
-	//	Degrading to identity without saying so is a wrong-pixels bug with no
-	//	diagnostic: the texture loads, the channels are simply not where the
-	//	material reads them.
-	LOG_F(WARNING, "swizzle mask \"%s\" is not a [01rgbaRGBA]{3,4} permutation; "
-	      "using the identity mapping", mask.c_str());
-	db = ComponentMapping{};
+using Swizzle = std::optional<Rhi::ComponentMapping>;
+const Schema::TextCodec k_swizzle{
+	[](std::string_view text, void* out)
+	{
+		auto const parsed = ParseMask(text);
+		if(parsed)
+		{
+			*static_cast<Swizzle*>(out) = parsed;
+		}
+		return parsed.has_value();
+	},
+	[](void const* in, std::string& out)
+	{
+		out.clear();
+		if(auto const& swizzle = *static_cast<Swizzle const*>(in))
+		{
+			out = { SwizzleToChar(swizzle->r), SwizzleToChar(swizzle->g), SwizzleToChar(swizzle->b), SwizzleToChar(swizzle->a) };
+		}
+	},
+	"[01rgbaRGBA]{3,4} swizzle mask"
+};
+
+const Schema::Field k_textureDdsFields[] = {
+	FX_ROW(texture_dds, source, Int32, .required = true),
+	FX_ROW(texture_dds, uncompressedSize, UInt32),
+	FX_ROW(texture_dds, storage, Text, .items = Schema::ItemPolicy::SkipWithWarning, .text = &k_storage),
+	FX_ROW(texture_dds, swizzle, Text, .items = Schema::ItemPolicy::SkipWithWarning, .text = &k_swizzle),
+};
+
 }
 
-}  // namespace Rhi
+//	A dds using none of our additions IS an MSFT_texture_dds, so it is written as one (see
+//	Extensions::Texture): that is what keeps KRE_texture_dds out of extensionsRequired and lets a
+//	stock viewer open the asset. The choice is per-texture and does not depend on the output encoding.
+const Schema::Set kTextureDdsSet{ k_textureDdsFields, &fx::gltf::kDefault<texture_dds>, "KRE_texture_dds",
+	Schema::UnknownKeys::Ignore,
+	[](void const* in)
+	{
+		auto const& dds = *static_cast<texture_dds const*>(in);
+		return dds.empty() || dds.IsPlainDds();
+	} };
+
+}  // namespace KRE

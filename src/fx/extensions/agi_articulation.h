@@ -4,7 +4,9 @@
 #include <string>
 #include <vector>
 #include <array>
-#include <nlohmann/json.hpp>
+#include "fx/raw_extras.h"
+
+namespace Schema { struct Set; }
 
 namespace AGI
 {
@@ -39,10 +41,9 @@ struct Articulations
 			// Named for what they actually are (ChaCha's measurements),
 			// not glTF/AGI schema properties -- there are none by these
 			// names or any names in the stage schema. Serialized through
-			// extras.chachaMaximumSpeed/chachaMaximumAcceleration by
-			// Stage's to_json/from_json in agi_articulation.cpp; these
+			// extras.chachaMaximumSpeed/chachaMaximumAcceleration; these
 			// members are never read from or written to a top-level JSON
-			// key. See that file for the extras merge/precedence rule.
+			// key. See agi_articulation.cpp for the extras merge/precedence rule.
 			float maximumSpeed{1.f};
 			float maximumAcceleration{1.f};
 		};
@@ -58,11 +59,8 @@ struct Articulations
 			// attach beyond that -- maximumSpeed/maximumAcceleration above
 			// are serialized through it (extras.chachaMaximumSpeed /
 			// extras.chachaMaximumAcceleration) rather than as top-level
-			// properties, since they aren't part of the spec either. Same
-			// pattern as fx::gltf's own types (see gltf.h); read/written via
-			// fx::gltf::detail::ReadExtensionsAndExtras/WriteExtensions in
-			// agi_articulation.cpp's to_json/from_json.
-			nlohmann::json extensionsAndExtras{};
+			// properties, since they aren't part of the spec either.
+			fx::gltf::raw_extras extensionsAndExtras{};
 
 			bool empty() const { return false; }
 			bool operator==(Stage const& it) const
@@ -115,6 +113,12 @@ enum AGI_Lock : uint16_t {
 	Position = Translation|Rotation,
 	All		= Translation|Rotation|Scale
 };
+
+extern const Schema::Set kArticulationsSet;
+extern const Schema::Set kNodeArticulationSet;
+
+// Writes every stage's speed and acceleration into its extras, which is where a document keeps them.
+void StoreStageLimits(Articulations & articulations);
 
 AGI_Lock AGI_LockFromString(std::string_view);
 AGI_Lock AGI_LockFromArticulations(Articulations::Articulation const& it);

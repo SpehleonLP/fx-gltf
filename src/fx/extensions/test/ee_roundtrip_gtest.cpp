@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include "fx/test/ee_gtest.h"
+#include "Schema/schema_raw_gtest.h"
 #include <fx/gltf.h>
 #include <fx/extensions/extensionsandextras.h>
 #include <string>
@@ -35,8 +37,8 @@ TEST(EeRoundTrip, MinimalFixtureLoads)
     EXPECT_EQ(doc.nodes[0].name, "root");
 
     fx::ExtensionsAndExtras ee;
-    ee.Unpack(doc);
-    ee.Pack(doc);
+    fx::Unpack(ee, doc);
+    fx::Pack(ee, doc);
     fx::gltf::Document rt = SaveReloadText(doc);   // exercise the real serialize path
     EXPECT_EQ(rt.nodes.size(), 1u);
 }
@@ -44,23 +46,22 @@ TEST(EeRoundTrip, MinimalFixtureLoads)
 TEST(EeRoundTrip, MaterialScalarsAndVisibility)
 {
     fx::gltf::Document doc = LoadFixture("mat_scalars.gltf");
-    fx::ExtensionsAndExtras ee; ee.Unpack(doc);
+    fx::ExtensionsAndExtras ee; fx::Unpack(ee, doc);
     ASSERT_EQ(ee.materials.size(), 1u);
     EXPECT_FLOAT_EQ(ee.materials[0].extensions.emissiveStrength, 4.0f);
     EXPECT_FLOAT_EQ(ee.materials[0].extensions.ior, 1.4f);
     ASSERT_EQ(ee.nodes.size(), 1u);
     EXPECT_FALSE(ee.nodes[0].extensions.visible);
     // repack → the blob keeps the values
-    ee.Pack(doc);
-    auto& mext = doc.materials[0].extensionsAndExtras["extensions"];
-    EXPECT_FLOAT_EQ(mext["KHR_materials_emissive_strength"]["emissiveStrength"].get<float>(), 4.0f);
-    EXPECT_FALSE(doc.nodes[0].extensionsAndExtras["extensions"]["KHR_node_visibility"]["visible"].get<bool>());
+    fx::Pack(ee, doc);
+    EXPECT_FLOAT_EQ(float(SchemaRaw::Number(doc.materials[0].extensionsAndExtras.extensions, "/KHR_materials_emissive_strength/emissiveStrength")), 4.0f);
+    EXPECT_EQ(SchemaRaw::Text(doc.nodes[0].extensionsAndExtras.extensions, "/KHR_node_visibility/visible"), "false");
 }
 
 TEST(EeRoundTrip, MaterialSpecularTextures)
 {
     fx::gltf::Document doc = LoadFixture("specular.gltf");
-    fx::ExtensionsAndExtras ee; ee.Unpack(doc);
+    fx::ExtensionsAndExtras ee; fx::Unpack(ee, doc);
     ASSERT_EQ(ee.materials.size(), 1u);
 
     auto& sp = ee.materials[0].extensions.specular;
@@ -73,33 +74,30 @@ TEST(EeRoundTrip, MaterialSpecularTextures)
     EXPECT_EQ(sp.colorTexture.index, 1);
 
     // repack → the blob keeps the values
-    ee.Pack(doc);
-    auto& mext = doc.materials[0].extensionsAndExtras["extensions"];
-    ASSERT_EQ(mext.count("KHR_materials_specular"), 1u);
-    auto& j = mext["KHR_materials_specular"];
-    EXPECT_FLOAT_EQ(j["specularFactor"].get<float>(), 0.5f);
-    EXPECT_EQ(j["specularTexture"]["index"].get<int>(), 0);
-    EXPECT_EQ(j["specularColorTexture"]["index"].get<int>(), 1);
+    fx::Pack(ee, doc);
+    ASSERT_TRUE(SchemaRaw::At(doc.materials[0].extensionsAndExtras.extensions, "/KHR_materials_specular"));
+    EXPECT_FLOAT_EQ(float(SchemaRaw::Number(doc.materials[0].extensionsAndExtras.extensions, "/KHR_materials_specular/specularFactor")), 0.5f);
+    EXPECT_EQ(SchemaRaw::Number(doc.materials[0].extensionsAndExtras.extensions, "/KHR_materials_specular/specularTexture/index"), 0);
+    EXPECT_EQ(SchemaRaw::Number(doc.materials[0].extensionsAndExtras.extensions, "/KHR_materials_specular/specularColorTexture/index"), 1);
 }
 
 TEST(EeRoundTrip, NodeGpuInstancingAccessor)
 {
     fx::gltf::Document doc = LoadFixture("instancing.gltf");
-    fx::ExtensionsAndExtras ee; ee.Unpack(doc);
+    fx::ExtensionsAndExtras ee; fx::Unpack(ee, doc);
     ASSERT_EQ(ee.nodes.size(), 1u);
     EXPECT_EQ(ee.nodes[0].extensions.gpuInstancing.attributes["TRANSLATION"], 0);
 
     // repack → the blob keeps the values
-    ee.Pack(doc);
-    auto& next = doc.nodes[0].extensionsAndExtras["extensions"];
-    ASSERT_EQ(next.count("EXT_mesh_gpu_instancing"), 1u);
-    EXPECT_EQ(next["EXT_mesh_gpu_instancing"]["attributes"]["TRANSLATION"].get<int>(), 0);
+    fx::Pack(ee, doc);
+    ASSERT_TRUE(SchemaRaw::At(doc.nodes[0].extensionsAndExtras.extensions, "/EXT_mesh_gpu_instancing"));
+    EXPECT_EQ(SchemaRaw::Number(doc.nodes[0].extensionsAndExtras.extensions, "/EXT_mesh_gpu_instancing/attributes/TRANSLATION"), 0);
 }
 
 TEST(EeRoundTrip, DocLevelLightsAndNodeLightIndex)
 {
     fx::gltf::Document doc = LoadFixture("lights_punctual.gltf");
-    fx::ExtensionsAndExtras ee; ee.Unpack(doc);
+    fx::ExtensionsAndExtras ee; fx::Unpack(ee, doc);
 
     ASSERT_EQ(ee.document.extensions.punctualLights.size(), 2u);
 
@@ -124,20 +122,19 @@ TEST(EeRoundTrip, DocLevelLightsAndNodeLightIndex)
     EXPECT_EQ(ee.nodes[1].extensions.lightIndex, 1);
 
     // repack → the blob keeps the values
-    ee.Pack(doc);
-    auto& lights = doc.extensionsAndExtras["extensions"]["KHR_lights_punctual"]["lights"];
-    ASSERT_EQ(lights.size(), 2u);
-    EXPECT_EQ(lights[0]["type"].get<std::string>(), "point");
-    EXPECT_EQ(lights[1]["spot"]["innerConeAngle"].get<float>(), 0.1f);
+    fx::Pack(ee, doc);
+    ASSERT_EQ(yyjson_mut_arr_size(SchemaRaw::At(doc.extensionsAndExtras.extensions, "/KHR_lights_punctual/lights")), 2u);
+    EXPECT_STREQ(yyjson_mut_get_str(SchemaRaw::At(doc.extensionsAndExtras.extensions, "/KHR_lights_punctual/lights/0/type")), "point");
+    EXPECT_EQ(float(SchemaRaw::Number(doc.extensionsAndExtras.extensions, "/KHR_lights_punctual/lights/1/spot/innerConeAngle")), 0.1f);
 
-    EXPECT_EQ(doc.nodes[0].extensionsAndExtras["extensions"]["KHR_lights_punctual"]["light"].get<int>(), 0);
-    EXPECT_EQ(doc.nodes[1].extensionsAndExtras["extensions"]["KHR_lights_punctual"]["light"].get<int>(), 1);
+    EXPECT_EQ(SchemaRaw::Number(doc.nodes[0].extensionsAndExtras.extensions, "/KHR_lights_punctual/light"), 0);
+    EXPECT_EQ(SchemaRaw::Number(doc.nodes[1].extensionsAndExtras.extensions, "/KHR_lights_punctual/light"), 1);
 }
 
 TEST(EeRoundTrip, MaterialsVariants)
 {
     fx::gltf::Document doc = LoadFixture("variants.gltf");
-    fx::ExtensionsAndExtras ee; ee.Unpack(doc);
+    fx::ExtensionsAndExtras ee; fx::Unpack(ee, doc);
 
     // Doc-level variant names (index-stable, never GC-compacted).
     ASSERT_EQ(ee.document.extensions.variantNames.size(), 2u);
@@ -156,21 +153,18 @@ TEST(EeRoundTrip, MaterialsVariants)
     EXPECT_EQ(vm[1].variants[0], 1);
 
     // repack → the blobs keep the values
-    ee.Pack(doc);
-    auto& dvar = doc.extensionsAndExtras["extensions"]["KHR_materials_variants"]["variants"];
-    ASSERT_EQ(dvar.size(), 2u);
-    EXPECT_EQ(dvar[0]["name"].get<std::string>(), "wet");
-    EXPECT_EQ(dvar[1]["name"].get<std::string>(), "dry");
+    fx::Pack(ee, doc);
+    ASSERT_EQ(yyjson_mut_arr_size(SchemaRaw::At(doc.extensionsAndExtras.extensions, "/KHR_materials_variants/variants")), 2u);
+    EXPECT_STREQ(yyjson_mut_get_str(SchemaRaw::At(doc.extensionsAndExtras.extensions, "/KHR_materials_variants/variants/0/name")), "wet");
+    EXPECT_STREQ(yyjson_mut_get_str(SchemaRaw::At(doc.extensionsAndExtras.extensions, "/KHR_materials_variants/variants/1/name")), "dry");
 
-    auto& pmap = doc.meshes[0].primitives[0]
-        .extensionsAndExtras["extensions"]["KHR_materials_variants"]["mappings"];
-    ASSERT_EQ(pmap.size(), 2u);
-    EXPECT_EQ(pmap[1]["material"].get<int>(), 1);
-    EXPECT_EQ(pmap[1]["variants"][0].get<int>(), 1);
+    ASSERT_EQ(yyjson_mut_arr_size(SchemaRaw::At(doc.meshes[0].primitives[0].extensionsAndExtras.extensions, "/KHR_materials_variants/mappings")), 2u);
+    EXPECT_EQ(SchemaRaw::Number(doc.meshes[0].primitives[0].extensionsAndExtras.extensions, "/KHR_materials_variants/mappings/1/material"), 1);
+    EXPECT_EQ(SchemaRaw::Number(doc.meshes[0].primitives[0].extensionsAndExtras.extensions, "/KHR_materials_variants/mappings/1/variants/0"), 1);
 
     // Re-Unpack the just-Packed doc to prove the flatten invariant is a true
     // round-trip (Pack and Unpack traverse mesh-major/primitive-minor identically).
-    fx::ExtensionsAndExtras ee2; ee2.Unpack(doc);
+    fx::ExtensionsAndExtras ee2; fx::Unpack(ee2, doc);
     ASSERT_EQ(ee2.document.extensions.variantNames.size(), 2u);
     ASSERT_EQ(ee2.primitives.size(), 1u);
     ASSERT_EQ(ee2.primitives[0].extensions.variantMappings.size(), 2u);
@@ -187,7 +181,7 @@ TEST(EeRoundTrip, MaterialsVariants)
 TEST(EeRoundTrip, MaterialsVariantsMultiPrimitiveFlatten)
 {
     fx::gltf::Document doc = LoadFixture("variants_multiprim.gltf");
-    fx::ExtensionsAndExtras ee; ee.Unpack(doc);
+    fx::ExtensionsAndExtras ee; fx::Unpack(ee, doc);
 
     // All three primitives flatten (mesh-major/primitive-minor): 0,1,2.
     ASSERT_EQ(ee.primitives.size(), 3u);
@@ -205,20 +199,16 @@ TEST(EeRoundTrip, MaterialsVariantsMultiPrimitiveFlatten)
 
     // Pack rebuilds the identical traversal — each mapping lands back on the same
     // primitive (index N denotes the same primitive on both sides).
-    ee.Pack(doc);
-    EXPECT_EQ(doc.meshes[0].primitives[0].extensionsAndExtras.count("extensions"), 0u)
+    fx::Pack(ee, doc);
+    EXPECT_TRUE(doc.meshes[0].primitives[0].extensionsAndExtras.extensions.empty())
         << "no-variant primitive gained a variants blob — flatten misaligned";
-    auto& m0p1 = doc.meshes[0].primitives[1]
-        .extensionsAndExtras["extensions"]["KHR_materials_variants"]["mappings"];
-    ASSERT_EQ(m0p1.size(), 1u);
-    EXPECT_EQ(m0p1[0]["material"].get<int>(), 1);
-    auto& m1p0 = doc.meshes[1].primitives[0]
-        .extensionsAndExtras["extensions"]["KHR_materials_variants"]["mappings"];
-    ASSERT_EQ(m1p0.size(), 1u);
-    EXPECT_EQ(m1p0[0]["material"].get<int>(), 2);
+    ASSERT_EQ(yyjson_mut_arr_size(SchemaRaw::At(doc.meshes[0].primitives[1].extensionsAndExtras.extensions, "/KHR_materials_variants/mappings")), 1u);
+    EXPECT_EQ(SchemaRaw::Number(doc.meshes[0].primitives[1].extensionsAndExtras.extensions, "/KHR_materials_variants/mappings/0/material"), 1);
+    ASSERT_EQ(yyjson_mut_arr_size(SchemaRaw::At(doc.meshes[1].primitives[0].extensionsAndExtras.extensions, "/KHR_materials_variants/mappings")), 1u);
+    EXPECT_EQ(SchemaRaw::Number(doc.meshes[1].primitives[0].extensionsAndExtras.extensions, "/KHR_materials_variants/mappings/0/material"), 2);
 
     // Re-Unpack proves the round-trip is stable at counter > 0.
-    fx::ExtensionsAndExtras ee2; ee2.Unpack(doc);
+    fx::ExtensionsAndExtras ee2; fx::Unpack(ee2, doc);
     ASSERT_EQ(ee2.primitives.size(), 3u);
     EXPECT_TRUE(ee2.primitives[0].extensions.variantMappings.empty());
     ASSERT_EQ(ee2.primitives[1].extensions.variantMappings.size(), 1u);
@@ -233,7 +223,7 @@ TEST(EeRoundTrip, MaterialsVariantsMultiPrimitiveFlatten)
 TEST(EeRoundTrip, NodeMsftLodIdsAndScreencoverage)
 {
     fx::gltf::Document doc = LoadFixture("msft_lod.gltf");
-    fx::ExtensionsAndExtras ee; ee.Unpack(doc);
+    fx::ExtensionsAndExtras ee; fx::Unpack(ee, doc);
     ASSERT_EQ(ee.nodes.size(), 2u);
 
     ASSERT_EQ(ee.nodes[0].extensions.msftLodIds.size(), 1u);
@@ -244,18 +234,16 @@ TEST(EeRoundTrip, NodeMsftLodIdsAndScreencoverage)
     EXPECT_FLOAT_EQ(ee.nodes[0].extras.msftScreencoverage[1], 0.01f);
 
     // Repack → the blob keeps both the extension ids and the extras coverage.
-    ee.Pack(doc);
-    auto& next = doc.nodes[0].extensionsAndExtras["extensions"];
-    ASSERT_EQ(next.count("MSFT_lod"), 1u);
-    ASSERT_EQ(next["MSFT_lod"]["ids"].size(), 1u);
-    EXPECT_EQ(next["MSFT_lod"]["ids"][0].get<int>(), 1);
-    auto& nxtra = doc.nodes[0].extensionsAndExtras["extras"];
-    ASSERT_EQ(nxtra.count("MSFT_screencoverage"), 1u);
-    EXPECT_FLOAT_EQ(nxtra["MSFT_screencoverage"][0].get<float>(), 0.5f);
-    EXPECT_FLOAT_EQ(nxtra["MSFT_screencoverage"][1].get<float>(), 0.01f);
+    fx::Pack(ee, doc);
+    ASSERT_TRUE(SchemaRaw::At(doc.nodes[0].extensionsAndExtras.extensions, "/MSFT_lod"));
+    ASSERT_EQ(yyjson_mut_arr_size(SchemaRaw::At(doc.nodes[0].extensionsAndExtras.extensions, "/MSFT_lod/ids")), 1u);
+    EXPECT_EQ(SchemaRaw::Number(doc.nodes[0].extensionsAndExtras.extensions, "/MSFT_lod/ids/0"), 1);
+    ASSERT_TRUE(SchemaRaw::At(doc.nodes[0].extensionsAndExtras.extras, "/MSFT_screencoverage"));
+    EXPECT_FLOAT_EQ(float(SchemaRaw::Number(doc.nodes[0].extensionsAndExtras.extras, "/MSFT_screencoverage/0")), 0.5f);
+    EXPECT_FLOAT_EQ(float(SchemaRaw::Number(doc.nodes[0].extensionsAndExtras.extras, "/MSFT_screencoverage/1")), 0.01f);
 
     // Re-Unpack the just-Packed doc — proves a true typed round-trip.
-    fx::ExtensionsAndExtras ee2; ee2.Unpack(doc);
+    fx::ExtensionsAndExtras ee2; fx::Unpack(ee2, doc);
     ASSERT_EQ(ee2.nodes.size(), 2u);
     ASSERT_EQ(ee2.nodes[0].extensions.msftLodIds.size(), 1u);
     EXPECT_EQ(ee2.nodes[0].extensions.msftLodIds[0], 1);
@@ -269,7 +257,7 @@ TEST(EeRoundTrip, NodeMsftLodIdsAndScreencoverage)
 TEST(EeRoundTrip, MeshMsftLodIdsAndScreencoverage)
 {
     fx::gltf::Document doc = LoadFixture("msft_lod_mesh.gltf");
-    fx::ExtensionsAndExtras ee; ee.Unpack(doc);
+    fx::ExtensionsAndExtras ee; fx::Unpack(ee, doc);
     ASSERT_EQ(ee.meshes.size(), 2u);
 
     ASSERT_EQ(ee.meshes[0].extensions.msftLodIds.size(), 1u);
@@ -279,16 +267,14 @@ TEST(EeRoundTrip, MeshMsftLodIdsAndScreencoverage)
     EXPECT_FLOAT_EQ(ee.meshes[0].extras.msftScreencoverage[1], 0.02f);
 
     // Repack → blob keeps the values.
-    ee.Pack(doc);
-    auto& mext = doc.meshes[0].extensionsAndExtras["extensions"];
-    ASSERT_EQ(mext.count("MSFT_lod"), 1u);
-    EXPECT_EQ(mext["MSFT_lod"]["ids"][0].get<int>(), 1);
-    auto& mxtra = doc.meshes[0].extensionsAndExtras["extras"];
-    ASSERT_EQ(mxtra.count("MSFT_screencoverage"), 1u);
-    EXPECT_FLOAT_EQ(mxtra["MSFT_screencoverage"][0].get<float>(), 0.8f);
+    fx::Pack(ee, doc);
+    ASSERT_TRUE(SchemaRaw::At(doc.meshes[0].extensionsAndExtras.extensions, "/MSFT_lod"));
+    EXPECT_EQ(SchemaRaw::Number(doc.meshes[0].extensionsAndExtras.extensions, "/MSFT_lod/ids/0"), 1);
+    ASSERT_TRUE(SchemaRaw::At(doc.meshes[0].extensionsAndExtras.extras, "/MSFT_screencoverage"));
+    EXPECT_FLOAT_EQ(float(SchemaRaw::Number(doc.meshes[0].extensionsAndExtras.extras, "/MSFT_screencoverage/0")), 0.8f);
 
     // Re-Unpack the just-Packed doc — true typed round-trip.
-    fx::ExtensionsAndExtras ee2; ee2.Unpack(doc);
+    fx::ExtensionsAndExtras ee2; fx::Unpack(ee2, doc);
     ASSERT_EQ(ee2.meshes.size(), 2u);
     ASSERT_EQ(ee2.meshes[0].extensions.msftLodIds.size(), 1u);
     EXPECT_EQ(ee2.meshes[0].extensions.msftLodIds[0], 1);
@@ -303,7 +289,7 @@ TEST(EeRoundTrip, MeshMsftLodIdsAndScreencoverage)
 TEST(EeRoundTrip, DocLevelIblLightAndSceneIndex)
 {
     fx::gltf::Document doc = LoadFixture("ibl.gltf");
-    fx::ExtensionsAndExtras ee; ee.Unpack(doc);
+    fx::ExtensionsAndExtras ee; fx::Unpack(ee, doc);
 
     // Doc-level IBL light — never GC-compacted, one entry.
     ASSERT_EQ(ee.document.extensions.iblLights.size(), 1u);
@@ -337,22 +323,19 @@ TEST(EeRoundTrip, DocLevelIblLightAndSceneIndex)
     EXPECT_EQ(ee.scenes[0].extensions.iblLightIndex, 0);
 
     // Repack → the blob keeps the nested values.
-    ee.Pack(doc);
-    auto& jibl = doc.extensionsAndExtras["extensions"]["EXT_lights_image_based"]["lights"];
-    ASSERT_EQ(jibl.size(), 1u);
-    EXPECT_EQ(jibl[0]["specularImageSize"].get<int>(), 256);
-    EXPECT_FLOAT_EQ(jibl[0]["intensity"].get<float>(), 2.0f);
-    auto& jsi = jibl[0]["specularImages"];
-    ASSERT_EQ(jsi.size(), 2u);
-    ASSERT_EQ(jsi[1].size(), 6u);
-    EXPECT_EQ(jsi[1][5].get<int>(), 11);
-    auto& jsh = jibl[0]["irradianceCoefficients"];
-    ASSERT_EQ(jsh.size(), 9u);
-    EXPECT_FLOAT_EQ(jsh[8][2].get<float>(), 0.92f);
-    EXPECT_EQ(doc.scenes[0].extensionsAndExtras["extensions"]["EXT_lights_image_based"]["light"].get<int>(), 0);
+    fx::Pack(ee, doc);
+    ASSERT_EQ(yyjson_mut_arr_size(SchemaRaw::At(doc.extensionsAndExtras.extensions, "/EXT_lights_image_based/lights")), 1u);
+    EXPECT_EQ(SchemaRaw::Number(doc.extensionsAndExtras.extensions, "/EXT_lights_image_based/lights/0/specularImageSize"), 256);
+    EXPECT_FLOAT_EQ(float(SchemaRaw::Number(doc.extensionsAndExtras.extensions, "/EXT_lights_image_based/lights/0/intensity")), 2.0f);
+    ASSERT_EQ(yyjson_mut_arr_size(SchemaRaw::At(doc.extensionsAndExtras.extensions, "/EXT_lights_image_based/lights/0/specularImages")), 2u);
+    ASSERT_EQ(yyjson_mut_arr_size(SchemaRaw::At(doc.extensionsAndExtras.extensions, "/EXT_lights_image_based/lights/0/specularImages/1")), 6u);
+    EXPECT_EQ(SchemaRaw::Number(doc.extensionsAndExtras.extensions, "/EXT_lights_image_based/lights/0/specularImages/1/5"), 11);
+    ASSERT_EQ(yyjson_mut_arr_size(SchemaRaw::At(doc.extensionsAndExtras.extensions, "/EXT_lights_image_based/lights/0/irradianceCoefficients")), 9u);
+    EXPECT_FLOAT_EQ(float(SchemaRaw::Number(doc.extensionsAndExtras.extensions, "/EXT_lights_image_based/lights/0/irradianceCoefficients/8/2")), 0.92f);
+    EXPECT_EQ(SchemaRaw::Number(doc.scenes[0].extensionsAndExtras.extensions, "/EXT_lights_image_based/light"), 0);
 
     // Re-Unpack the just-Packed doc — proves a true typed round-trip.
-    fx::ExtensionsAndExtras ee2; ee2.Unpack(doc);
+    fx::ExtensionsAndExtras ee2; fx::Unpack(ee2, doc);
     ASSERT_EQ(ee2.document.extensions.iblLights.size(), 1u);
     auto const& L2 = ee2.document.extensions.iblLights[0];
     ASSERT_EQ(L2.specularImages.size(), 2u);
@@ -377,27 +360,20 @@ TEST(EeRoundTrip, AnimationPointerTargetString)
     ASSERT_EQ(doc.animations[0].channels.size(), 1u);
 
     auto ReadPointer = [](fx::gltf::Document const& d) -> std::string {
-        auto const& tee = d.animations[0].channels[0].target.extensionsAndExtras;
-        auto ext = tee.find("extensions");
-        if(ext == tee.end()) return {};
-        auto ap = ext->find("KHR_animation_pointer");
-        if(ap == ext->end()) return {};
-        auto p = ap->find("pointer");
-        if(p == ap->end() || !p->is_string()) return {};
-        return p->get<std::string>();
+        return SchemaRaw::Text(d.animations[0].channels[0].target.extensionsAndExtras.extensions, "/KHR_animation_pointer/pointer");
     };
 
     // Load preserves the target-scope blob.
-    EXPECT_EQ(ReadPointer(doc), "/materials/0/emissiveFactor");
+    EXPECT_EQ(ReadPointer(doc), "\"/materials/0/emissiveFactor\"");
 
     // ee Unpack->Pack leaves the bespoke target scope untouched (buffer-less safe).
-    fx::ExtensionsAndExtras ee; ee.Unpack(doc); ee.Pack(doc);
-    EXPECT_EQ(ReadPointer(doc), "/materials/0/emissiveFactor");
+    fx::ExtensionsAndExtras ee; fx::Unpack(ee, doc); fx::Pack(ee, doc);
+    EXPECT_EQ(ReadPointer(doc), "\"/materials/0/emissiveFactor\"");
 
     // Full serialize round-trip through text also preserves it (fixture is not
     // mesh-bearing, so SaveReloadText does not throw).
     fx::gltf::Document rt = SaveReloadText(doc);
-    EXPECT_EQ(ReadPointer(rt), "/materials/0/emissiveFactor");
+    EXPECT_EQ(ReadPointer(rt), "\"/materials/0/emissiveFactor\"");
 }
 
 //	The names we register as familiar and the names we actually write were
@@ -440,8 +416,7 @@ TEST(ExtensionNames, EveryInHouseNameIsWrittenAndRecognized)
 		EXPECT_FALSE(fx::IsFamiliarExtension(name)) << name;
 }
 
-//	The allow-list test above cannot catch a WriteField/ReadOptionalField
-//	literal drifting from the allow-list (that is exactly the bug class this
+//	The allow-list test above cannot catch a table's key drifting from the allow-list (that is exactly the bug class this
 //	rename existed to fix — LF_compression vs LF_Compression). This test goes
 //	through the real Pack()/Unpack() path instead: it sets each field via its
 //	typed struct, inspects the ACTUAL emitted JSON key, and round-trips it
@@ -465,7 +440,7 @@ TEST(EeRoundTrip, InHouseExtensionWireNamesRoundTrip)
 	ee.animations[0].extensions.rootMotion.attach_node      = 3;
 	ee.animations[0].extensions.rootMotion.translation_mask = 0b101;
 
-	// KRE_texture_dds — non-identity swizzle, so WriteField's default-omit
+	// KRE_texture_dds — non-identity swizzle, so default omission
 	// doesn't skip it.
 	ee.textures[0].extensions.dds.source  = 0;
 	ee.textures[0].extensions.dds.swizzle = Rhi::ComponentMapping{
@@ -477,25 +452,22 @@ TEST(EeRoundTrip, InHouseExtensionWireNamesRoundTrip)
 	metrics.volume = 42.5f;
 	ee.nodes[0].extensions.rintintin.metrics.push_back(metrics);
 
-	ee.Pack(doc);
+	fx::Pack(ee, doc);
 
 	// --- Assert the REAL emitted JSON keys, not the allow-list. ---
-	auto& aext = doc.animations[0].extensionsAndExtras["extensions"];
-	ASSERT_EQ(aext.count("KRE_root_motion"), 1u) << aext.dump();
-	EXPECT_EQ(aext["KRE_root_motion"]["attach_node"].get<int32_t>(), 3);
+	ASSERT_TRUE(SchemaRaw::At(doc.animations[0].extensionsAndExtras.extensions, "/KRE_root_motion")) << SchemaRaw::Text(doc.animations[0].extensionsAndExtras.extensions);
+	EXPECT_EQ(SchemaRaw::Number(doc.animations[0].extensionsAndExtras.extensions, "/KRE_root_motion/attach_node"), 3);
 
-	auto& text = doc.textures[0].extensionsAndExtras["extensions"];
-	ASSERT_EQ(text.count("KRE_texture_dds"), 1u) << text.dump();
-	EXPECT_EQ(text["KRE_texture_dds"]["swizzle"].get<std::string>(), "grba");
+	ASSERT_TRUE(SchemaRaw::At(doc.textures[0].extensionsAndExtras.extensions, "/KRE_texture_dds")) << SchemaRaw::Text(doc.textures[0].extensionsAndExtras.extensions);
+	EXPECT_STREQ(yyjson_mut_get_str(SchemaRaw::At(doc.textures[0].extensionsAndExtras.extensions, "/KRE_texture_dds/swizzle")), "grba");
 
-	auto& next = doc.nodes[0].extensionsAndExtras["extensions"];
-	ASSERT_EQ(next.count("KRE_rintintin"), 1u) << next.dump();
-	ASSERT_EQ(next["KRE_rintintin"]["metrics"].size(), 1u);
-	EXPECT_FLOAT_EQ(next["KRE_rintintin"]["metrics"][0]["volume"].get<float>(), 42.5f);
+	ASSERT_TRUE(SchemaRaw::At(doc.nodes[0].extensionsAndExtras.extensions, "/KRE_rintintin")) << SchemaRaw::Text(doc.nodes[0].extensionsAndExtras.extensions);
+	ASSERT_EQ(yyjson_mut_arr_size(SchemaRaw::At(doc.nodes[0].extensionsAndExtras.extensions, "/KRE_rintintin/metrics")), 1u);
+	EXPECT_FLOAT_EQ(float(SchemaRaw::Number(doc.nodes[0].extensionsAndExtras.extensions, "/KRE_rintintin/metrics/0/volume")), 42.5f);
 
 	// --- Unpack back into a fresh ee and check the values survive. ---
 	fx::ExtensionsAndExtras ee2;
-	ee2.Unpack(doc);
+	fx::Unpack(ee2, doc);
 
 	ASSERT_EQ(ee2.animations.size(), 1u);
 	EXPECT_EQ(ee2.animations[0].extensions.rootMotion.attach_node, 3);
@@ -515,7 +487,7 @@ TEST(EeRoundTrip, InHouseExtensionWireNamesRoundTrip)
 
 //	An explicitly authored IDENTITY mask is not the same asset as one with no mask:
 //	on a BC5 it says "do not apply the loader's two-channel remap", where absence
-//	says "do". WriteField-with-default would drop it and silently turn the first
+//	says "do". Default omission would drop it and silently turn the first
 //	into the second, so presence has to survive the wire on its own.
 TEST(EeRoundTrip, ExplicitIdentitySwizzleSurvivesTheWire)
 {
@@ -531,13 +503,12 @@ TEST(EeRoundTrip, ExplicitIdentitySwizzleSurvivesTheWire)
 	ee.textures[0].extensions.dds.swizzle = Rhi::ComponentMapping{};
 	ee.textures[1].extensions.dds.source  = 0;
 
-	ee.Pack(doc);
+	fx::Pack(ee, doc);
 
-	auto& t0 = doc.textures[0].extensionsAndExtras["extensions"];
-	ASSERT_EQ(t0.count("KRE_texture_dds"), 1u) << t0.dump();
-	ASSERT_EQ(t0["KRE_texture_dds"].count("swizzle"), 1u)
-		<< "an authored identity must be WRITTEN, not defaulted away: " << t0.dump();
-	EXPECT_EQ(t0["KRE_texture_dds"]["swizzle"].get<std::string>(), "rgba");
+	ASSERT_TRUE(SchemaRaw::At(doc.textures[0].extensionsAndExtras.extensions, "/KRE_texture_dds")) << SchemaRaw::Text(doc.textures[0].extensionsAndExtras.extensions);
+	ASSERT_TRUE(SchemaRaw::At(doc.textures[0].extensionsAndExtras.extensions, "/KRE_texture_dds/swizzle"))
+		<< "an authored identity must be WRITTEN, not defaulted away: " << SchemaRaw::Text(doc.textures[0].extensionsAndExtras.extensions);
+	EXPECT_STREQ(yyjson_mut_get_str(SchemaRaw::At(doc.textures[0].extensionsAndExtras.extensions, "/KRE_texture_dds/swizzle")), "rgba");
 
 	//	Texture 1 authored nothing, so it is a plain dds and is written under the
 	//	STANDARD name -- which is a sharper statement of the same fact this leg has
@@ -545,17 +516,16 @@ TEST(EeRoundTrip, ExplicitIdentitySwizzleSurvivesTheWire)
 	//	cannot come back engaged. Asserting KRE_texture_dds here would now be
 	//	asserting that we ask a viewer to require an extension for a texture that
 	//	needs nothing from it.
-	auto& t1 = doc.textures[1].extensionsAndExtras["extensions"];
-	ASSERT_EQ(t1.count("MSFT_texture_dds"), 1u) << t1.dump();
-	EXPECT_EQ(t1.count("KRE_texture_dds"), 0u)
+	ASSERT_TRUE(SchemaRaw::At(doc.textures[1].extensionsAndExtras.extensions, "/MSFT_texture_dds")) << SchemaRaw::Text(doc.textures[1].extensionsAndExtras.extensions);
+	EXPECT_FALSE(SchemaRaw::At(doc.textures[1].extensionsAndExtras.extensions, "/KRE_texture_dds"))
 		<< "a maskless Raw texture must not drag our extension into the file";
-	EXPECT_EQ(t1["MSFT_texture_dds"].count("swizzle"), 0u)
+	EXPECT_FALSE(SchemaRaw::At(doc.textures[1].extensionsAndExtras.extensions, "/MSFT_texture_dds/swizzle"))
 		<< "an absent mask must stay absent, or every legacy asset gains one";
 
 	//	Through the real serialize path, not just Pack/Unpack in memory.
 	fx::gltf::Document rt = SaveReloadText(doc);
 	fx::ExtensionsAndExtras ee2;
-	ee2.Unpack(rt);
+	fx::Unpack(ee2, rt);
 
 	ASSERT_EQ(ee2.textures.size(), 2u);
 	ASSERT_TRUE(ee2.textures[0].extensions.dds.swizzle.has_value())
@@ -575,11 +545,11 @@ TEST(EeRoundTrip, MalformedSwizzleLeavesTheMaskUnengaged)
 	doc.images.resize(1);
 	doc.textures.resize(1);
 
-	doc.textures[0].extensionsAndExtras["extensions"]["KRE_texture_dds"] =
-		nlohmann::json{ {"source", 0}, {"swizzle", "rgx1"} };
+	doc.textures[0].extensionsAndExtras.extensions =
+		SchemaRaw::Raw(R"({"KRE_texture_dds": {"source": 0, "swizzle": "rgx1"}})");
 
 	fx::ExtensionsAndExtras ee;
-	ee.Unpack(doc);
+	fx::Unpack(ee, doc);
 
 	ASSERT_EQ(ee.textures.size(), 1u);
 	EXPECT_EQ(ee.textures[0].extensions.dds.source, 0);
@@ -596,10 +566,10 @@ TEST(EeRoundTrip, StandardExtensionIsRead)
 	fx::gltf::Document doc;
 	doc.images.resize(1);
 	doc.textures.resize(1);
-	doc.textures[0].extensionsAndExtras["extensions"]["MSFT_texture_dds"]["source"] = 0;
+	doc.textures[0].extensionsAndExtras.extensions = SchemaRaw::Raw(R"({"MSFT_texture_dds": {"source": 0}})");
 
 	fx::ExtensionsAndExtras ee;
-	ee.Unpack(doc);
+	fx::Unpack(ee, doc);
 
 	ASSERT_EQ(ee.textures.size(), 1u);
 	EXPECT_EQ(ee.textures[0].extensions.dds.source, 0);
@@ -615,11 +585,11 @@ TEST(EeRoundTrip, StandardExtensionInExtensionsRequiredDoesNotThrow)
 	fx::gltf::Document doc;
 	doc.images.resize(1);
 	doc.textures.resize(1);
-	doc.textures[0].extensionsAndExtras["extensions"]["MSFT_texture_dds"]["source"] = 0;
+	doc.textures[0].extensionsAndExtras.extensions = SchemaRaw::Raw(R"({"MSFT_texture_dds": {"source": 0}})");
 	doc.extensionsRequired.push_back("MSFT_texture_dds");
 
 	fx::ExtensionsAndExtras ee;
-	EXPECT_NO_THROW(ee.Unpack(doc));
+	EXPECT_NO_THROW(fx::Unpack(ee, doc));
 }
 
 //	Both present is a hand-edited or double-cooked file. Ours is the strictly
@@ -631,13 +601,12 @@ TEST(EeRoundTrip, KreWinsWhenBothExtensionsArePresent)
 	doc.images.resize(2);
 	doc.textures.resize(1);
 
-	auto& ext = doc.textures[0].extensionsAndExtras["extensions"];
-	ext["KRE_texture_dds"]["source"]   = 1;
-	ext["KRE_texture_dds"]["storage"]  = "image/dds+lz4";
-	ext["MSFT_texture_dds"]["source"]  = 0;
+	doc.textures[0].extensionsAndExtras.extensions = SchemaRaw::Raw(R"({
+		"KRE_texture_dds": {"source": 1, "storage": "image/dds+lz4"},
+		"MSFT_texture_dds": {"source": 0}})");
 
 	fx::ExtensionsAndExtras ee;
-	ee.Unpack(doc);
+	fx::Unpack(ee, doc);
 
 	ASSERT_EQ(ee.textures.size(), 1u);
 	EXPECT_EQ(ee.textures[0].extensions.dds.source, 1)
@@ -670,28 +639,28 @@ TEST(ExtensionNames, TheStandardDdsMimeIsReadAsRawStorage)
 
 // The coat flags are read-only custom properties: the struct reads them (int or bool,
 // anything else false) and Pack's merge must leave the authored keys where they were.
-// Falsifier: emit them in to_json(Extras::Material) and the probe erases then rewrites
+// Falsifier: make their rows written and Pack rewrites
 // them as bools, or read them as strict bools and the Blender int form reads false.
 TEST(EeRoundTrip, MaterialCoatFlagsAreReadAndPassThroughPack)
 {
 	fx::gltf::Document doc;
 	doc.materials.resize(3);
-	doc.materials[0].extensionsAndExtras["extras"] = {{"KRE_has_coat", 1}, {"KRE_albedo_over_coat", 0}};
-	doc.materials[1].extensionsAndExtras["extras"] = {{"KRE_has_coat", true}, {"KRE_albedo_over_coat", true}};
-	doc.materials[2].extensionsAndExtras["extras"] = {{"KRE_has_coat", "yes"}};
+	doc.materials[0].extensionsAndExtras.extras = SchemaRaw::Raw(R"({"KRE_has_coat": 1, "KRE_albedo_over_coat": 0})");
+	doc.materials[1].extensionsAndExtras.extras = SchemaRaw::Raw(R"({"KRE_has_coat": true, "KRE_albedo_over_coat": true})");
+	doc.materials[2].extensionsAndExtras.extras = SchemaRaw::Raw(R"({"KRE_has_coat": "yes"})");
 	fx::ExtensionsAndExtras ee;
-	ee.Unpack(doc);
+	fx::Unpack(ee, doc);
 	ASSERT_EQ(ee.materials.size(), 3u);
-	EXPECT_TRUE(ee.materials[0].extras.KRE_has_coat);
-	EXPECT_FALSE(ee.materials[0].extras.KRE_albedo_over_coat);
-	EXPECT_TRUE(ee.materials[1].extras.KRE_has_coat);
-	EXPECT_TRUE(ee.materials[1].extras.KRE_albedo_over_coat);
-	EXPECT_FALSE(ee.materials[2].extras.KRE_has_coat) << "a string is not a flag";
+	EXPECT_TRUE(Extras::Material::Flag(ee.materials[0].extras.KRE_has_coat).value_or(false));
+	EXPECT_FALSE(Extras::Material::Flag(ee.materials[0].extras.KRE_albedo_over_coat).value_or(false));
+	EXPECT_TRUE(Extras::Material::Flag(ee.materials[1].extras.KRE_has_coat).value_or(false));
+	EXPECT_TRUE(Extras::Material::Flag(ee.materials[1].extras.KRE_albedo_over_coat).value_or(false));
+	EXPECT_FALSE(Extras::Material::Flag(ee.materials[2].extras.KRE_has_coat).value_or(false)) << "a string is not a flag";
 
-	ee.Pack(doc);
-	EXPECT_EQ(doc.materials[0].extensionsAndExtras["extras"]["KRE_has_coat"], 1);
-	EXPECT_EQ(doc.materials[1].extensionsAndExtras["extras"]["KRE_albedo_over_coat"], true);
-	EXPECT_EQ(doc.materials[2].extensionsAndExtras["extras"]["KRE_has_coat"], "yes");
+	fx::Pack(ee, doc);
+	EXPECT_EQ(SchemaRaw::Text(doc.materials[0].extensionsAndExtras.extras, "/KRE_has_coat"), "1");
+	EXPECT_EQ(SchemaRaw::Text(doc.materials[1].extensionsAndExtras.extras, "/KRE_albedo_over_coat"), "true");
+	EXPECT_EQ(SchemaRaw::Text(doc.materials[2].extensionsAndExtras.extras, "/KRE_has_coat"), "\"yes\"");
 }
 
 // A texture reference's KHR_texture_transform: an authored identity is present, an
@@ -699,11 +668,14 @@ TEST(EeRoundTrip, MaterialCoatFlagsAreReadAndPassThroughPack)
 // Falsifier: set hasTextureTransform unconditionally.
 TEST(EeRoundTrip, TextureReferenceTransformRecordsPresence)
 {
-	Extensions::Material::Texture absent = nlohmann::json::object().get<Extensions::Material::Texture>();
+	load_record record;
+	Extensions::Material::Texture absent;
+	EXPECT_TRUE(fx::ReadHeld(SchemaRaw::Raw("{}"), &absent, Extensions::kMaterialTextureSet, record));
 	EXPECT_FALSE(absent.hasTextureTransform);
 
-	nlohmann::json const j = {{"KHR_texture_transform", {{"offset", {0.5f, 0.25f}}, {"texCoord", 1}}}};
-	Extensions::Material::Texture const present = j.get<Extensions::Material::Texture>();
+	Extensions::Material::Texture present;
+	EXPECT_TRUE(fx::ReadHeld(SchemaRaw::Raw(R"({"KHR_texture_transform": {"offset": [0.5, 0.25], "texCoord": 1}})"),
+		&present, Extensions::kMaterialTextureSet, record));
 	EXPECT_TRUE(present.hasTextureTransform);
 	EXPECT_FLOAT_EQ(present.textureTransform.offset[0], 0.5f);
 	EXPECT_EQ(present.textureTransform.texCoord, 1);

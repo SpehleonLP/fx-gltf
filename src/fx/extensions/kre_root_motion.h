@@ -5,6 +5,8 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+namespace Schema { struct Set; }
+
 namespace KRE
 {
 
@@ -82,6 +84,8 @@ struct RootMotion
 			&& attach_node == it.attach_node;
 	}
 };
+
+extern const Schema::Set kRootMotionSet;
 
 }
 
