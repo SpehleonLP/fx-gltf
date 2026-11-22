@@ -35,32 +35,32 @@ namespace {
 //	One char per output channel, in r,g,b,a order. Upper and lower case are the
 //	same source channel: the mask is a permutation, not a case-sensitive token,
 //	and authored files use both spellings.
-char SwizzleToChar(Rhi::ComponentSwizzle s)
+char SwizzleToChar(Rhi::SwizzleChannel s)
 {
 	switch(s)
 	{
-	case Rhi::ComponentSwizzle::Zero: return '0';
-	case Rhi::ComponentSwizzle::One:  return '1';
-	case Rhi::ComponentSwizzle::R:    return 'r';
-	case Rhi::ComponentSwizzle::G:    return 'g';
-	case Rhi::ComponentSwizzle::B:    return 'b';
-	case Rhi::ComponentSwizzle::A:    return 'a';
+	case Rhi::SwizzleChannel::Zero: return '0';
+	case Rhi::SwizzleChannel::One:  return '1';
+	case Rhi::SwizzleChannel::Red:   return 'r';
+	case Rhi::SwizzleChannel::Green: return 'g';
+	case Rhi::SwizzleChannel::Blue:  return 'b';
+	case Rhi::SwizzleChannel::Alpha: return 'a';
 	}
 	return 'r';
 }
 
 //	Returns false for anything outside the alphabet so the caller can report the
 //	offending mask rather than silently substituting a channel.
-bool CharToSwizzle(char c, Rhi::ComponentSwizzle& out)
+bool CharToSwizzle(char c, Rhi::SwizzleChannel& out)
 {
 	switch(c)
 	{
-	case '0':           out = Rhi::ComponentSwizzle::Zero; return true;
-	case '1':           out = Rhi::ComponentSwizzle::One;  return true;
-	case 'r': case 'R': out = Rhi::ComponentSwizzle::R;    return true;
-	case 'g': case 'G': out = Rhi::ComponentSwizzle::G;    return true;
-	case 'b': case 'B': out = Rhi::ComponentSwizzle::B;    return true;
-	case 'a': case 'A': out = Rhi::ComponentSwizzle::A;    return true;
+	case '0':           out = Rhi::SwizzleChannel::Zero; return true;
+	case '1':           out = Rhi::SwizzleChannel::One;  return true;
+	case 'r': case 'R': out = Rhi::SwizzleChannel::Red;    return true;
+	case 'g': case 'G': out = Rhi::SwizzleChannel::Green;    return true;
+	case 'b': case 'B': out = Rhi::SwizzleChannel::Blue;    return true;
+	case 'a': case 'A': out = Rhi::SwizzleChannel::Alpha;    return true;
 	default: return false;
 	}
 }
@@ -73,7 +73,7 @@ namespace KRE
 //	Exposed because the sidecar parser needs the same spelling with a real error on
 //	failure, and a second implementation of a permutation parser is exactly how two
 //	spellings drift apart.
-std::optional<Rhi::ComponentMapping> ParseMask(std::string_view mask)
+std::optional<Rhi::swizzle> ParseMask(std::string_view mask)
 {
 	std::string s(mask);
 
@@ -84,9 +84,9 @@ std::optional<Rhi::ComponentMapping> ParseMask(std::string_view mask)
 	if(s.size() != 4)
 		return std::nullopt;
 
-	Rhi::ComponentMapping out;
-	if(!CharToSwizzle(s[0], out.r) || !CharToSwizzle(s[1], out.g)
-	|| !CharToSwizzle(s[2], out.b) || !CharToSwizzle(s[3], out.a))
+	Rhi::swizzle out;
+	if(!CharToSwizzle(s[0], out.red) || !CharToSwizzle(s[1], out.green)
+	|| !CharToSwizzle(s[2], out.blue) || !CharToSwizzle(s[3], out.alpha))
 		return std::nullopt;
 
 	return out;
@@ -115,7 +115,7 @@ const Schema::TextCodec k_storage{
 	"KRE_texture_dds storage"
 };
 
-using Swizzle = std::optional<Rhi::ComponentMapping>;
+using Swizzle = std::optional<Rhi::swizzle>;
 const Schema::TextCodec k_swizzle{
 	[](std::string_view text, void* out)
 	{
@@ -131,7 +131,7 @@ const Schema::TextCodec k_swizzle{
 		out.clear();
 		if(auto const& swizzle = *static_cast<Swizzle const*>(in))
 		{
-			out = { SwizzleToChar(swizzle->r), SwizzleToChar(swizzle->g), SwizzleToChar(swizzle->b), SwizzleToChar(swizzle->a) };
+			out = { SwizzleToChar(swizzle->red), SwizzleToChar(swizzle->green), SwizzleToChar(swizzle->blue), SwizzleToChar(swizzle->alpha) };
 		}
 	},
 	"[01rgbaRGBA]{3,4} swizzle mask"
