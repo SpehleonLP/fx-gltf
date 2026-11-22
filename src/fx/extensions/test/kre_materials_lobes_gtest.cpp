@@ -50,17 +50,17 @@ TEST(KreMaterialsLobes, SheenColourRoundTripsAsColorFactor)
 }
 
 // A file cooked under the tint/level format parses CLEANLY to black (no sheen).
-// The loader must say so once. Falsifier: drop "tint"/"level" from the retired list.
+// The loader must say so. Falsifier: make the sheen Set ignore unknown keys.
 TEST(KreMaterialsLobes, RetiredTintLevelSpellingParsesToNoSheenAndWarns)
 {
-	KRE::materials::sheen_lobe const out = Read(SchemaRaw::Raw(
-		R"({"KRE_materials_lobes": {"sheen": {"tint": 1.0, "level": 0.33, "roughnessFactor": 0.5}}})")).sheen;
-	EXPECT_FLOAT_EQ(out.colorFactor[0], 0.f);
-	EXPECT_FLOAT_EQ(out.colorFactor[1], 0.f);
-	EXPECT_FLOAT_EQ(out.colorFactor[2], 0.f);
-	// The warning is once-per-run (static bool); this test cannot assert on its
-	// text without owning the loguru callback, so the migration row (Task 1 step 5)
-	// is the machine check for the corpus. Here we pin only the parse result.
+	Extensions::Material out;
+	load_record record;
+	ASSERT_TRUE(fx::ReadHeld(SchemaRaw::Raw(R"({"KRE_materials_lobes": {"sheen": {"tint": 1.0, "level": 0.33, "roughnessFactor": 0.5}}})"),
+		&out, Extensions::kMaterialSet, record)) << FormatLoadRecord(record);
+	EXPECT_EQ(out.lobes.sheen.colorFactor, (std::array<float, 3>{0, 0, 0}));
+	ASSERT_EQ(record.reading.size(), 2u);
+	EXPECT_EQ(record.reading[0].text, "unknown key 'tint'");
+	EXPECT_EQ(record.reading[1].text, "unknown key 'level'");
 }
 
 // An older cook wrote per-pixel sheen slots; the cook's texture GC still has to see
@@ -68,8 +68,13 @@ TEST(KreMaterialsLobes, RetiredTintLevelSpellingParsesToNoSheenAndWarns)
 // Falsifier: drop the two legacy texture rows, or make them written.
 TEST(KreMaterialsLobes, LegacySheenTextureSlotsAreReadButNeverWritten)
 {
-	KRE::materials::sheen_lobe const in = Read(SchemaRaw::Raw(
-		R"({"KRE_materials_lobes": {"sheen": {"colorTexture": {"index": 4}, "roughnessTexture": {"index": 5}}}})")).sheen;
+	Extensions::Material read;
+	load_record record;
+	ASSERT_TRUE(fx::ReadHeld(SchemaRaw::Raw(R"({"KRE_materials_lobes": {"sheen": {"colorTexture": {"index": 4}, "roughnessTexture": {"index": 5}}}})"),
+		&read, Extensions::kMaterialSet, record)) << FormatLoadRecord(record);
+	ASSERT_EQ(record.reading.size(), 1u) << "the retired slots are reported in the caller's record";
+	EXPECT_EQ(record.reading[0].severity, load_severity::Warning);
+	KRE::materials::sheen_lobe const in = read.lobes.sheen;
 	EXPECT_EQ(in.legacyColorTexture.index, 4);
 	EXPECT_EQ(in.legacyRoughnessTexture.index, 5);
 	EXPECT_FALSE(in.empty()) << "a sheen object is a lobe whatever it carries, as before the slots were read";

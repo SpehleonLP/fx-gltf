@@ -1,6 +1,5 @@
 #include "kre_materials_lobes.h"
 #include "fx/gltf_tables.h"
-#include <loguru/loguru.hpp>
 
 namespace KRE { namespace materials {
 
@@ -36,14 +35,14 @@ static const Schema::Set k_sheenSet{ k_sheenFields, &kDefault<sheen_lobe>, "KRE_
 		auto const& lobe = *static_cast<sheen_lobe const*>(out);
 		if(!lobe.legacyColorTexture.empty() || !lobe.legacyRoughnessTexture.empty())
 		{
-			LOG_F(WARNING, "KRE_materials_lobes: cooked asset carries a retired sheen texture; this loader reads sheen as "
-			               "colorFactor/roughnessFactor only. Recook the .lf_glb (Engine --cook <source> --force)");
+			why = "a retired sheen texture is ignored: sheen is colorFactor and roughnessFactor only. Recook the .lf_glb "
+			      "(Engine --cook <source> --force)";
 		}
 		return fx::gltf::MarkPresent<sheen_lobe>(out, why);
 	} };
 
 static const Schema::Field k_lobesFields[] = {
-	FX_STRUCT(lobes, sheen, k_sheenSet),
+	FX_STRUCT(lobes, sheen, k_sheenSet, .null_as_empty = true),
 };
 const Schema::Set lobesSet{ k_lobesFields, &kDefault<lobes>, "KRE_materials_lobes", Schema::UnknownKeys::Warn,
 	IsEmpty<lobes> };

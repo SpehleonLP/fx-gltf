@@ -13,23 +13,6 @@ const Schema::Field kUInt32Value{ .key = "", .kind = Kind::UInt32, .at = Schema:
 const Schema::Field kStringValue{ .key = "", .kind = Kind::String, .at = Schema::Self() };
 const Schema::Field kRawValue{ .key = "", .kind = Kind::Raw, .at = Schema::Self() };
 
-const Schema::TextCodec kUri{
-	[](std::string_view text, void* out)
-	{
-		auto decoded = detail::DecodeUriReference(text);
-		if (decoded)
-		{
-			*static_cast<std::string*>(out) = std::move(*decoded);
-		}
-		return decoded.has_value();
-	},
-	[](void const* in, std::string& out)
-	{
-		out = *static_cast<std::string const*>(in);
-	},
-	"percent-encoded uri"
-};
-
 namespace
 {
 
@@ -131,7 +114,7 @@ const Schema::Field k_assetFields[] = {
 const Schema::Field k_bufferFields[] = {
 	FX_ROW(Buffer, byteLength, UInt32, .required = true),
 	FX_ROW(Buffer, name, String),
-	FX_ROW(Buffer, uri, Text, .text = &kUri),
+	FX_ROW(Buffer, uri, String),
 	FX_EXTENSIONS_AND_EXTRAS(Buffer),
 };
 
@@ -204,15 +187,19 @@ const Set k_cameraSet{ k_cameraFields, &kDefault<Camera>, "camera", UnknownKeys:
 	{
 		auto const& camera = *static_cast<Camera const*>(out);
 		bool const perspective = camera.type == Camera::Type::Perspective;
+		if(perspective ? camera.perspective.present : camera.orthographic.present)
+		{
+			return true;
+		}
 		why = perspective ? "a perspective camera has no 'perspective'" : "an orthographic camera has no 'orthographic'";
-		return perspective ? camera.perspective.present : camera.orthographic.present;
+		return false;
 	} };
 
 const Schema::Field k_imageFields[] = {
 	FX_ROW(Image, bufferView, Int32),
 	FX_ROW(Image, mimeType, String),
 	FX_ROW(Image, name, String),
-	FX_ROW(Image, uri, Text, .text = &kUri),
+	FX_ROW(Image, uri, String),
 	FX_EXTENSIONS_AND_EXTRAS(Image),
 };
 
@@ -358,9 +345,9 @@ const Schema::Field k_documentFields[] = {
 
 const Set kAccessorSet{ k_accessorFields, &kDefault<Accessor>, "accessor", UnknownKeys::Ignore };
 const Set kAssetSet{ k_assetFields, &kDefault<Asset>, "asset", UnknownKeys::Ignore };
-const Set kBufferSet{ k_bufferFields, &kDefault<Buffer>, "buffer", UnknownKeys::Ignore };
+const Set kBufferSet{ k_bufferFields, &kDefault<Buffer>, "buffer", UnknownKeys::Ignore, nullptr, DecodeUri<Buffer> };
 const Set kBufferViewSet{ k_bufferViewFields, &kDefault<BufferView>, "bufferView", UnknownKeys::Ignore };
-const Set kImageSet{ k_imageFields, &kDefault<Image>, "image", UnknownKeys::Ignore };
+const Set kImageSet{ k_imageFields, &kDefault<Image>, "image", UnknownKeys::Ignore, nullptr, DecodeUri<Image> };
 const Set kSamplerSet{ k_samplerFields, &kDefault<Sampler>, "sampler", UnknownKeys::Ignore };
 const Set kMaterialSet{ k_materialFields, &kDefault<Material>, "material", UnknownKeys::Ignore };
 const Set kTextureSet{ k_textureFields, &kDefault<Texture>, "texture", UnknownKeys::Ignore };

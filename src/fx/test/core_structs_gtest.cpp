@@ -9,6 +9,7 @@
 #include <yyjson/src/yyjson.h>
 #include <gtest/gtest.h>
 
+#include <cfloat>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -54,11 +55,6 @@ std::string Written(fx::gltf::Document const& doc)
 bool Same(yyjson_val* a, yyjson_val* b, std::string const& at, std::string& why)
 {
 	why = at;
-	// The writer says null for a struct with nothing to say; {} is the same struct.
-	if(yyjson_is_obj(a) && yyjson_obj_size(a) == 0 && yyjson_is_null(b))
-	{
-		return true;
-	}
 	if(yyjson_is_num(a) && yyjson_is_num(b))
 	{
 		return float(yyjson_get_num(a)) == float(yyjson_get_num(b));
@@ -292,6 +288,68 @@ TEST(FxGltfCore, WrongValuesAreRefused)
 	}
 	EXPECT_FALSE(Parse("{").has_value());
 	EXPECT_FALSE(Parse("[]").has_value());
+}
+
+// Call 1: a fixed array is its whole length, in either direction.
+TEST(FxGltfCore, AFixedArrayIsReadAtItsExactLength)
+{
+	for(char const* members : {R"("nodes":[{"translation":[1,2,3,4]}])", R"("materials":[{"emissiveFactor":[1,2]}])",
+		R"("nodes":[{"matrix":[1]}])", R"("nodes":[{"rotation":[0,0,0,1,0]}])"})
+	{
+		EXPECT_FALSE(ParseWith(members).has_value()) << members;
+	}
+}
+
+// Files this library saved spell an element at its defaults `null`. What the element must hold is still owed.
+TEST(FxGltfCore, ANullElementIsAnEmptyOne)
+{
+	ExpectWrites(R"("nodes":[null,{"name":"n"}],"materials":[null],"scenes":[null],"textures":[null],"images":[null],"samplers":[null])",
+		R"("nodes":[{},{"name":"n"}],"materials":[{}],"scenes":[{}],"textures":[{}],"images":[{}],"samplers":[{}])");
+	for(char const* members : {R"("accessors":[null])", R"("buffers":[null])", R"("bufferViews":[null])", R"("meshes":[null])",
+		R"("skins":[null])", R"("cameras":[null])", R"("meshes":[{"primitives":[null]}])", R"("nodes":[5])", R"("nodes":["n"])"})
+	{
+		EXPECT_FALSE(ParseWith(members).has_value()) << members;
+	}
+}
+
+TEST(FxGltfCore, ANullValueIsNotARequiredOne)
+{
+	EXPECT_FALSE(Parse(R"({"asset":null})").has_value());
+	for(char const* members : {R"("cameras":[{"type":"perspective","perspective":null}])",
+		R"("cameras":[{"type":"orthographic","orthographic":null}])", R"("buffers":[{"byteLength":null}])",
+		R"("meshes":[{"primitives":null}])", R"("accessors":[{"componentType":5126,"count":1,"type":null}])",
+		R"("materials":[{"normalTexture":{"index":null}}])"})
+	{
+		EXPECT_FALSE(ParseWith(members).has_value()) << members;
+	}
+}
+
+TEST(FxGltfCore, TheLargestFloatRoundTripsAndALargerNumberIsRefused)
+{
+	auto const doc = ParseWith(R"("accessors":[{"componentType":5126,"count":1,"type":"VEC2","max":[3.4028235e+38],"min":[-3.4028235e+38]}])");
+	ASSERT_TRUE(doc.has_value()) << doc.error().what;
+	EXPECT_EQ(doc->accessors[0].max, std::vector<float>{FLT_MAX});
+	auto const again = Parse(Written(*doc));
+	ASSERT_TRUE(again.has_value()) << again.error().what;
+	EXPECT_EQ(again->accessors[0].min, std::vector<float>{-FLT_MAX});
+	EXPECT_FALSE(ParseWith(R"("nodes":[{"translation":[1e39,0,0]}])").has_value());
+}
+
+// Call 12: JSON has no spelling for them, and nlohmann's null read back as an error.
+TEST(FxGltfCore, ANonFiniteFloatIsNotSavedAndANegativeZeroIs)
+{
+	fx::gltf::Document doc;
+	doc.asset.version = "2.0";
+	doc.nodes.emplace_back().translation = {-0.f, 1, 0};
+	EXPECT_NE(Written(doc).find("-0.0"), std::string::npos);
+	for(float const bad : {INFINITY, NAN})
+	{
+		doc.nodes[0].translation[1] = bad;
+		std::ostringstream out;
+		auto const err = fx::gltf::Save(doc, out, "", false);
+		ASSERT_TRUE(err.has_value());
+		EXPECT_NE(err->what.find("translation"), std::string::npos) << err->what;
+	}
 }
 
 TEST(FxGltfCore, OnlyTheChosenCameraIsRead)

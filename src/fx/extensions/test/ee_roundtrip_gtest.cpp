@@ -3,6 +3,7 @@
 #include "Schema/schema_raw_gtest.h"
 #include <fx/gltf.h>
 #include <fx/extensions/extensionsandextras.h>
+#include <limits>
 #include <string>
 
 #include <sstream>
@@ -606,7 +607,11 @@ TEST(EeRoundTrip, KreWinsWhenBothExtensionsArePresent)
 		"MSFT_texture_dds": {"source": 0}})");
 
 	fx::ExtensionsAndExtras ee;
-	fx::Unpack(ee, doc);
+	load_record record;
+	ASSERT_TRUE(ee.Unpack(doc, record)) << FormatLoadRecord(record);
+	ASSERT_EQ(record.reading.size(), 1u) << "the conflict is reported in the caller's record";
+	EXPECT_EQ(record.reading[0].severity, load_severity::Warning);
+	EXPECT_EQ(record.reading[0].path, (std::vector<std::string>{"textures", "[0]", "extensions"}));
 
 	ASSERT_EQ(ee.textures.size(), 1u);
 	EXPECT_EQ(ee.textures[0].extensions.dds.source, 1)
@@ -679,4 +684,144 @@ TEST(EeRoundTrip, TextureReferenceTransformRecordsPresence)
 	EXPECT_TRUE(present.hasTextureTransform);
 	EXPECT_FLOAT_EQ(present.textureTransform.offset[0], 0.5f);
 	EXPECT_EQ(present.textureTransform.texCoord, 1);
+}
+
+// Call 4: a known extension that is no object, and what is wrong inside one, is refused and named.
+TEST(EeRoundTrip, AWrongExtensionIsRefusedByName)
+{
+	load_record record;
+	for(char const* json : {R"({"KHR_materials_ior": 5})", R"({"KHR_materials_unlit": []})", R"({"KHR_materials_sheen": "x"})"})
+	{
+		Extensions::Material out;
+		EXPECT_FALSE(fx::ReadJson(json, out, Extensions::kMaterialSet, record)) << json;
+		ASSERT_EQ(record.reading.size(), 1u);
+		EXPECT_EQ(record.reading[0].path.size(), 1u) << "the extension is named";
+	}
+	for(char const* json : {R"({"KRE_texture_dds": {"source": 0, "storage": 5}})", R"({"KRE_texture_dds": {"source": "x"}})",
+		R"({"KRE_texture_dds": {}})"})
+	{
+		Extensions::Texture out;
+		EXPECT_FALSE(fx::ReadJson(json, out, Extensions::kTextureSet, record)) << json;
+	}
+
+	fx::gltf::Document doc;
+	doc.nodes.resize(2);
+	doc.nodes[1].extensionsAndExtras.extensions = SchemaRaw::Raw(R"({"KHR_lights_punctual": 5})");
+	fx::ExtensionsAndExtras ee;
+	record = load_record();
+	EXPECT_FALSE(ee.Unpack(doc, record));
+	ASSERT_EQ(record.reading.size(), 1u);
+	EXPECT_EQ(record.reading[0].path, (std::vector<std::string>{"nodes", "[1]", "extensions", "KHR_lights_punctual"}));
+}
+
+// Call 9, and the element spelled null by the writer that came before.
+TEST(EeRoundTrip, AListOfStructsIsAListAndANullElementIsAnEmptyOne)
+{
+	load_record record;
+	for(char const* json : {R"({"KHR_lights_punctual": {"lights": {}}})", R"({"KHR_materials_variants": {"variants": 5}})",
+		R"({"EXT_lights_image_based": {"lights": "x"}})", R"({"KHR_lights_punctual": {"lights": [5]}})"})
+	{
+		Extensions::Document out;
+		EXPECT_FALSE(fx::ReadJson(json, out, Extensions::kDocumentSet, record)) << json;
+	}
+	Extensions::Primitive primitive;
+	EXPECT_FALSE(fx::ReadJson(R"({"KHR_materials_variants": {"mappings": 5}})", primitive, Extensions::kPrimitiveSet, record));
+
+	Extensions::Document out;
+	ASSERT_TRUE(fx::ReadJson(R"({"KHR_lights_punctual": {"lights": [null, {"type": "spot", "spot": null}]},
+		"EXT_lights_image_based": {"lights": [null]}, "KHR_materials_variants": {"variants": [null]}})",
+		out, Extensions::kDocumentSet, record)) << FormatLoadRecord(record);
+	ASSERT_EQ(out.punctualLights.size(), 2u);
+	EXPECT_TRUE(out.punctualLights[0] == Extensions::PunctualLight{});
+	EXPECT_TRUE(out.punctualLights[1].isSpot) << "its key is there";
+	EXPECT_EQ(out.iblLights.size(), 1u);
+	EXPECT_EQ(out.variantNames, std::vector<std::string>{""});
+	ASSERT_TRUE(fx::ReadJson(R"({"KHR_materials_variants": {"mappings": [null]}})", primitive, Extensions::kPrimitiveSet, record));
+	EXPECT_EQ(primitive.variantMappings.size(), 1u);
+
+	Extensions::Material::Texture reference;
+	ASSERT_TRUE(fx::ReadJson(R"({"KHR_texture_transform": null})", reference, Extensions::kMaterialTextureSet, record));
+	EXPECT_TRUE(reference.hasTextureTransform) << "its key is there";
+}
+
+TEST(EeRoundTrip, AnUnknownDdsWordWarnsAndKeepsTheDefault)
+{
+	load_record record;
+	Extensions::Texture out;
+	ASSERT_TRUE(fx::ReadJson(R"({"KRE_texture_dds": {"source": 2, "storage": "image/webp", "swizzle": "rgx1"}})",
+		out, Extensions::kTextureSet, record)) << FormatLoadRecord(record);
+	EXPECT_EQ(out.dds.source, 2);
+	EXPECT_EQ(out.dds.storage, KRE::DdsStorage::Raw);
+	EXPECT_EQ(record.reading.size(), 2u);
+}
+
+TEST(EeRoundTrip, IrradianceKeepsTheTriplesItHasAndRefusesABadOne)
+{
+	load_record record;
+	Extensions::Document out;
+	ASSERT_TRUE(fx::ReadJson(R"({"EXT_lights_image_based": {"lights": [{"irradianceCoefficients": [[1,2,3]]}, {"irradianceCoefficients": 5}]}})",
+		out, Extensions::kDocumentSet, record)) << FormatLoadRecord(record);
+	EXPECT_EQ(out.iblLights[0].irradianceCoefficients[0], (std::array<float, 3>{1, 2, 3}));
+	EXPECT_EQ(record.reading.size(), 2u);
+	EXPECT_FALSE(fx::ReadJson(R"({"EXT_lights_image_based": {"lights": [{"irradianceCoefficients": [[1,2,"x"]]}]}})",
+		out, Extensions::kDocumentSet, record));
+}
+
+TEST(EeRoundTrip, ACapabilityIsReadInAnyCasingAndOnlyWhenItIsAString)
+{
+	load_record record;
+	Extras::Node out;
+	ASSERT_TRUE(fx::ReadJson(R"({"Capability": "door"})", out, Extras::kNodeSet, record)) << FormatLoadRecord(record);
+	EXPECT_EQ(out.capability, "door");
+	Extras::Node number;
+	ASSERT_TRUE(fx::ReadJson(R"({"capability": 5, "Lifaundi_PartId": 3})", number, Extras::kNodeSet, record)) << FormatLoadRecord(record);
+	EXPECT_EQ(number.capability, "");
+	EXPECT_EQ(number.Lifaundi_PartId, 3);
+}
+
+// What cannot be written is named, and the rest of the document is still packed.
+TEST(EeRoundTrip, APackThatFailsSaysWhere)
+{
+	fx::gltf::Document doc;
+	doc.materials.resize(2);
+	doc.nodes.resize(1);
+	fx::ExtensionsAndExtras ee;
+	ee.materials.resize(2);
+	ee.materials[0].extensions.ior = std::numeric_limits<float>::quiet_NaN();
+	ee.materials[1].extensions.ior = 2;
+	ee.nodes.resize(1);
+	ee.nodes[0].extensions.visible = false;
+	load_record record;
+	EXPECT_FALSE(ee.Pack(doc, record));
+	ASSERT_FALSE(record.reading.empty() && record.validation.empty()) << FormatLoadRecord(record);
+	EXPECT_NE(FormatLoadRecord(record).find("KHR_materials_ior"), std::string::npos) << FormatLoadRecord(record);
+	EXPECT_EQ(SchemaRaw::Text(doc.materials[1].extensionsAndExtras.extensions), R"({"KHR_materials_ior":{"ior":2.0}})");
+	EXPECT_EQ(SchemaRaw::Text(doc.nodes[0].extensionsAndExtras.extensions), R"({"KHR_node_visibility":{"visible":false}})");
+}
+
+// Merge keeps a held key nothing here reads, drops one that went back to its default, and leaves a
+// scope with no struct as it is.
+TEST(EeRoundTrip, PackMergesIntoWhatTheDocumentHolds)
+{
+	fx::gltf::Document doc;
+	doc.materials.resize(1);
+	doc.materials[0].extensionsAndExtras.extensions = SchemaRaw::Raw(R"({"VENDOR_x": {"a": 1}, "KHR_materials_ior": {"ior": 2}})");
+	doc.buffers.resize(1);
+	doc.buffers[0].extensionsAndExtras.extensions = SchemaRaw::Raw(R"({"VENDOR_y": 1})");
+	doc.buffers[0].extensionsAndExtras.extras = SchemaRaw::Raw("{}");
+	fx::ExtensionsAndExtras ee;
+	fx::Unpack(ee, doc);
+	ee.materials[0].extensions.ior = Extensions::Material{}.ior;
+	fx::Pack(ee, doc);
+	EXPECT_EQ(SchemaRaw::Text(doc.materials[0].extensionsAndExtras.extensions), R"({"VENDOR_x":{"a":1}})");
+	EXPECT_EQ(SchemaRaw::Text(doc.buffers[0].extensionsAndExtras.extensions), R"({"VENDOR_y":1})");
+}
+
+TEST(EeRoundTrip, AClearcoatNormalScaleIsPartOfItsEquality)
+{
+	KHR::materials::clearcoat a;
+	KHR::materials::clearcoat b;
+	EXPECT_TRUE(a == b);
+	b.clearcoatNormalTexture.scale = 0.5f;
+	EXPECT_FALSE(a == b);
 }

@@ -16,7 +16,8 @@ bool KHR::materials::clearcoat::operator==(const clearcoat & b) const
 		&& clearcoatRoughnessFactor    == b.clearcoatRoughnessFactor
 		&& clearcoatTexture            == b.clearcoatTexture
 		&& clearcoatRoughnessTexture   == b.clearcoatRoughnessTexture
-		&& clearcoatNormalTexture	   == b.clearcoatNormalTexture;
+		&& clearcoatNormalTexture	   == b.clearcoatNormalTexture
+		&& clearcoatNormalTexture.scale == b.clearcoatNormalTexture.scale;
 }
 
 bool KHR::materials::sheen::operator==(const sheen & b) const

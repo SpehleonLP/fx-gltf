@@ -279,6 +279,7 @@ struct Node
 	int Lifaundi_PartId{-1};
 	int Lifaundi_Parent{-1};
 	std::string capability;
+	Schema::raw_value authoredCapability;	// as read; the reader moves it into `capability`
 	std::vector<float> msftScreencoverage;	// MSFT_lod: per-LOD screen-coverage thresholds
 
 	bool empty() const { return Lifaundi_PartId == -1 && Lifaundi_Parent == -1 && capability.empty() && msftScreencoverage.empty(); }

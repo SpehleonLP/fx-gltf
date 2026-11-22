@@ -842,7 +842,7 @@ namespace gltf
 				if (accessor.componentType == Accessor::ComponentType::None ||
 				    (!accessor.sparse.empty() && accessor.sparse.indices.componentType == Accessor::ComponentType::None))
 				{
-					throw invalid_gltf_document("Unknown accessor.componentType value");
+					return JsonError{.file=documentRootPath,.what="Unknown accessor.componentType value"};
 				}
 			}
 

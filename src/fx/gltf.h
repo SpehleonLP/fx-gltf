@@ -8,11 +8,15 @@
 #include "expected/include/tl/expected.hpp"
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <iosfwd>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <unordered_map>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <cmath>
 #include <filesystem>

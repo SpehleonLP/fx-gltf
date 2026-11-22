@@ -2,9 +2,14 @@
 #include "fx/gltf_tables.h"
 #include "Schema/schema_json.h"
 #include "Support/load_record.h"
-#include <loguru/loguru.hpp>
 #include <yyjson/src/yyjson.h>
+#include <algorithm>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 static const char * g_FamiliarExtensions[] =
 {
@@ -72,7 +77,7 @@ static const Schema::Field k_punctualLightFields[] = {
 	FX_FLOATS(PunctualLight, color, 3),
 	FX_ROW(PunctualLight, range, Float),
 	FX_ROW(PunctualLight, name, String),
-	FX_GROUP("spot", k_spotSet),
+	FX_GROUP("spot", k_spotSet, .null_as_empty = true),
 };
 static const Set k_punctualLightSet{ k_punctualLightFields, &kDefault<PunctualLight>, "light", UnknownKeys::Ignore };
 
@@ -103,11 +108,11 @@ static const Schema::Field k_nameValue{ .key = "name", .kind = Kind::String, .at
 static const std::string k_noName;
 static const Set k_variantNameSet{ std::span(&k_nameValue, 1), &k_noName, "variant", UnknownKeys::Ignore };
 
-ONE_ROW(Document, documentLights, { ONE_AT(Document, "lights", punctualLights, Sequence), .child = &k_punctualLightSet,
+ONE_ROW(Document, documentLights, { ONE_AT(Document, "lights", punctualLights, Sequence), .null_as_empty = true, .child = &k_punctualLightSet,
 	.container = Schema::MakeContainer<std::vector<PunctualLight>>() })
-ONE_ROW(Document, documentVariants, { ONE_AT(Document, "variants", variantNames, Sequence), .child = &k_variantNameSet,
+ONE_ROW(Document, documentVariants, { ONE_AT(Document, "variants", variantNames, Sequence), .null_as_empty = true, .child = &k_variantNameSet,
 	.container = Schema::MakeContainer<std::vector<std::string>>() })
-ONE_ROW(Document, documentIblLights, { ONE_AT(Document, "lights", iblLights, Sequence), .child = &k_iblLightSet,
+ONE_ROW(Document, documentIblLights, { ONE_AT(Document, "lights", iblLights, Sequence), .null_as_empty = true, .child = &k_iblLightSet,
 	.container = Schema::MakeContainer<std::vector<IblLight>>() })
 static const Schema::Field k_documentFields[] = {
 	FX_STRUCT(Document, AGI_articulations, AGI::kArticulationsSet),
@@ -124,7 +129,7 @@ static const Schema::Field k_variantMappingFields[] = {
 	FX_VALUES(VariantMapping, variants, fx::gltf::kInt32Value, .write_default = true),
 };
 static const Set k_variantMappingSet{ k_variantMappingFields, &kDefault<VariantMapping>, "mapping", UnknownKeys::Ignore };
-ONE_ROW(Primitive, variantMappings, { ONE_AT(Primitive, "mappings", variantMappings, Sequence), .child = &k_variantMappingSet,
+ONE_ROW(Primitive, variantMappings, { ONE_AT(Primitive, "mappings", variantMappings, Sequence), .null_as_empty = true, .child = &k_variantMappingSet,
 	.container = Schema::MakeContainer<std::vector<VariantMapping>>() })
 static const Schema::Field k_primitiveFields[] = {
 	FX_GROUP("KHR_materials_variants", k_variantMappingsSet),
@@ -180,7 +185,7 @@ static const Schema::Field k_textureFields[] = {
 	FX_GROUP("MSFT_texture_dds", k_msftTextureDdsSet),
 };
 const Set kTextureSet{ k_textureFields, &kDefault<Texture>, "texture", UnknownKeys::Ignore, nullptr,
-	[](void* out, std::string&)
+	[](void* out, std::string& why)
 	{
 		auto & texture = *static_cast<Texture*>(out);
 		int32_t const msft = std::exchange(texture.msftSource, -1);
@@ -194,8 +199,7 @@ const Set kTextureSet{ k_textureFields, &kDefault<Texture>, "texture", UnknownKe
 		}
 		else
 		{
-			LOG_F(WARNING, "texture carries both KRE_texture_dds and MSFT_texture_dds; "
-			      "keeping KRE_texture_dds (source %d) and ignoring the MSFT one", texture.dds.source);
+			why = "both KRE_texture_dds and MSFT_texture_dds; the MSFT one is ignored";
 		}
 		return true;
 	} };
@@ -203,7 +207,8 @@ const Set kTextureSet{ k_textureFields, &kDefault<Texture>, "texture", UnknownKe
 ONE_ROW(Material, emissiveStrength, { ONE_AT(Material, "emissiveStrength", emissiveStrength, Float) })
 ONE_ROW(Material, ior, { ONE_AT(Material, "ior", ior, Float) })
 ONE_ROW(Material, dispersion, { ONE_AT(Material, "dispersion", dispersion, Float) })
-#define KHR_ROW(name, m, set) { ONE_AT(Material, name, m, Nested), .child = &set }
+// The key is what says the extension is there, so a null one is.
+#define KHR_ROW(name, m, set) { ONE_AT(Material, name, m, Nested), .null_as_empty = true, .child = &set }
 static const Schema::Field k_materialFields[] = {
 	KHR_ROW("KHR_materials_pbrSpecularGlossiness", pbrSpecularGlossiness, KHR::materials::pbrSpecularGlossinessSet),
 	KHR_ROW("KHR_materials_unlit", unlit, KHR::materials::unlitSet),
@@ -240,7 +245,7 @@ static const Set k_transformSet{ k_transformFields, &kDefault<Material::Texture>
 		return true;
 	} };
 static const Schema::Field k_materialTextureFields[] = {
-	FX_GROUP("KHR_texture_transform", k_transformSet),
+	FX_GROUP("KHR_texture_transform", k_transformSet, .null_as_empty = true),
 };
 const Set kMaterialTextureSet{ k_materialTextureFields, &kDefault<Material::Texture>, "texture reference", UnknownKeys::Ignore };
 
@@ -300,10 +305,21 @@ static const Schema::Field k_nodeFields[] = {
 	FX_ROW(Node, Lifaundi_PartId, Int32),
 	FX_ROW(Node, Lifaundi_Parent, Int32),
 	SCREEN_COVERAGE(Node),
-	FX_ROW(Node, capability, String, .fold_key = true, .items = Schema::ItemPolicy::SkipWithWarning),
+	{ .key = "capability", .kind = Kind::Raw, .at = fx::gltf::ReadOnly<Node, &Node::authoredCapability>(), .fold_key = true },
+	FX_ROW(Node, capability, String),
 };
 #undef SCREEN_COVERAGE
-const Set kNodeSet{ k_nodeFields, &kDefault<Node>, "node extras", UnknownKeys::Ignore };
+const Set kNodeSet{ k_nodeFields, &kDefault<Node>, "node extras", UnknownKeys::Ignore, nullptr,
+	[](void* out, std::string&)
+	{
+		auto & node = *static_cast<Node*>(out);
+		Schema::raw_value const authored = std::exchange(node.authoredCapability, {});
+		if(yyjson_mut_is_str(authored.root()))
+		{
+			node.capability.assign(yyjson_mut_get_str(authored.root()), yyjson_mut_get_len(authored.root()));
+		}
+		return true;
+	} };
 
 }
 
@@ -385,6 +401,15 @@ bool Merge(Schema::raw_value & held, T const& value, load_record & record, std::
 	{
 		return true;
 	}
+	if constexpr(std::is_same_v<T, ::Empty>)
+	{
+		// No key is the struct's, so nothing merges; an object that says nothing still goes, as below.
+		if(yyjson_mut_obj_size(held.root()) == 0)
+		{
+			held = Schema::raw_value();
+		}
+		return true;
+	}
 	Schema::raw_value fresh;
 	if(!Schema::WriteTree(&value, TableOf<T>(), fresh, record, path))
 	{
@@ -412,8 +437,12 @@ bool Merge(Schema::raw_value & held, T const& value, load_record & record, std::
 	yyjson_mut_obj_iter keys = yyjson_mut_obj_iter_with(fresh.root());
 	while(yyjson_mut_val* const key = yyjson_mut_obj_iter_next(&keys))
 	{
-		yyjson_mut_obj_put(held.root(), yyjson_mut_val_mut_copy(held.doc(), key),
-			yyjson_mut_val_mut_copy(held.doc(), yyjson_mut_obj_iter_get_val(key)));
+		if(!yyjson_mut_obj_put(held.root(), yyjson_mut_val_mut_copy(held.doc(), key),
+			yyjson_mut_val_mut_copy(held.doc(), yyjson_mut_obj_iter_get_val(key))))
+		{
+			PushEntry(record.validation, load_severity::Error, path, 0, 0, "out of memory");
+			return false;
+		}
 	}
 	if(yyjson_mut_obj_size(held.root()) == 0)
 	{

@@ -32,9 +32,6 @@ extern const Schema::Field kUInt32Value;
 extern const Schema::Field kStringValue;
 extern const Schema::Field kRawValue;
 
-// A uri is decoded once, where it is read (see DecodeUriReference), and written as it is held.
-extern const Schema::TextCodec kUri;
-
 // A default instance of every struct, for the writer's omission rule.
 template <typename T>
 inline const T kDefault{};
@@ -54,6 +51,23 @@ bool MarkPresent(void* out, std::string&)
 	return true;
 }
 
+// Set::finish for a struct with a uri: decoded once, where it is read (see DecodeUriReference), and
+// written as it is held. An embedded payload is as long as its file, so it is no Text row, which
+// formats the value again to compare it.
+template <typename T>
+bool DecodeUri(void* out, std::string& why)
+{
+	std::string & uri = static_cast<T*>(out)->uri;
+	auto decoded = detail::DecodeUriReference(uri);
+	if(!decoded)
+	{
+		why = "'" + uri + "' is not a valid percent-encoded uri";
+		return false;
+	}
+	uri = std::move(*decoded);
+	return true;
+}
+
 // The accessors of a key that is read and never written: the writer always finds the default.
 template <typename T, auto M>
 consteval Schema::Locator ReadOnly()
@@ -67,7 +81,8 @@ consteval Schema::Locator ReadOnly()
 
 }
 
-// A row of T's table for the member whose name is the key.
+// A row of T's table for the member whose name is the key. FX_LIST reads a null element as `{}`: files
+// saved before these tables spell an element at its defaults that way.
 #define FX_ROW(T, m, k, ...) \
 	{ .key = #m, .kind = ::Schema::Kind::k, .at = ::Schema::Rows<T>::Member<&T::m>() __VA_OPT__(,) __VA_ARGS__ }
 // Fixed floats (std::array, glm::vec3).
@@ -75,12 +90,12 @@ consteval Schema::Locator ReadOnly()
 // A struct read by `set`, and a list of structs read by `set`.
 #define FX_STRUCT(T, m, set, ...) FX_ROW(T, m, Nested __VA_OPT__(,) __VA_ARGS__, .child = &set)
 #define FX_LIST(T, m, set, ...) \
-	FX_ROW(T, m, Sequence __VA_OPT__(,) __VA_ARGS__, .child = &set, .container = ::Schema::MakeContainer<decltype(T::m)>())
+	FX_ROW(T, m, Sequence __VA_OPT__(,) __VA_ARGS__, .null_as_empty = true, .child = &set, .container = ::Schema::MakeContainer<decltype(T::m)>())
 // A list of plain values.
 #define FX_VALUES(T, m, value, ...) \
 	FX_ROW(T, m, Sequence __VA_OPT__(,) __VA_ARGS__, .elem = &value, .container = ::Schema::MakeContainer<decltype(T::m)>())
 // A nested key whose rows belong to the same struct.
-#define FX_GROUP(name, set) { .key = name, .kind = ::Schema::Kind::Nested, .at = ::Schema::Self(), .child = &set }
+#define FX_GROUP(name, set, ...) { .key = name, .kind = ::Schema::Kind::Nested, .at = ::Schema::Self() __VA_OPT__(,) __VA_ARGS__, .child = &set }
 // The two hooks every glTF struct keeps as it came.
 #define FX_EXTENSIONS_AND_EXTRAS(T) \
 	{ .key = "extensions", .kind = ::Schema::Kind::Raw, \
