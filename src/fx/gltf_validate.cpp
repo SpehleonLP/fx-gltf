@@ -4,7 +4,6 @@
 
 #include <cstring>
 #include <optional>
-#include <span>
 #include <string_view>
 
 namespace fx::gltf
@@ -30,12 +29,6 @@ bool IsKnown(ComponentType type)
 uint32_t RestartValue(ComponentType type)
 {
 	return type == ComponentType::UnsignedByte ? UINT8_MAX : type == ComponentType::UnsignedShort ? UINT16_MAX : UINT32_MAX;
-}
-
-char const* NameOf(Type type)
-{
-	char const* const names[] = { "no type", "SCALAR", "VEC2", "VEC3", "VEC4", "MAT2", "MAT3", "MAT4" };
-	return size_t(type) < std::size(names) ? names[size_t(type)] : "no type";
 }
 
 // The largest of `count` elements of `lanes` unsigned values each, `stride` bytes apart.
@@ -111,12 +104,11 @@ public:
 		Images();
 		Textures();
 		Materials();
+		Pairings();
 		Meshes();
 		Nodes();
-		Forest();
 		Scenes();
 		Skins();
-		Skinning();
 		Animations();
 		return m_report.Finish();
 	}
@@ -128,19 +120,18 @@ private:
 		return index >= 0 && uint64_t(index) < array.size() ? &array[size_t(index)] : nullptr;
 	}
 
-	// The bytes of view `index` from `offset` on, empty when they are not there to read.
-	std::span<std::byte const> Bytes(int64_t index, uint64_t offset) const
+	// `size` bytes at `offset` of view `index`, null when they are not there to read.
+	std::byte const* Bytes(int64_t index, uint64_t offset, uint64_t size) const
 	{
 		BufferView const* const view = At(m_doc.bufferViews, index);
 		Buffer const* const buffer = view ? At(m_doc.buffers, view->buffer) : nullptr;
-		if (!buffer || offset > view->byteLength || uint64_t{view->byteOffset} + view->byteLength > buffer->data.size())
+		if (!m_hasBytes || !buffer || offset + size > view->byteLength || uint64_t{view->byteOffset} + view->byteLength > buffer->data.size())
 		{
-			return {};
+			return nullptr;
 		}
-		return std::as_bytes(std::span(buffer->data)).subspan(size_t(view->byteOffset + offset), size_t(view->byteLength - offset));
+		return buffer->data.data() + view->byteOffset + offset;
 	}
 
-	// Whether `size` bytes lie `offset` into view `index`.
 	void Extent(document_path const& at, int64_t index, uint64_t offset, uint64_t size)
 	{
 		BufferView const* const view = At(m_doc.bufferViews, index);
@@ -187,7 +178,7 @@ private:
 			bool const isPlaceholder = buffer.uri.empty() && buffer.data.empty();
 			if (buffer.data.size() < buffer.byteLength && (used[i] || !isPlaceholder))
 			{
-				m_report.Fail({ nullptr, "buffers", i }, std::format("holds {} bytes, less than its byteLength of {}",
+				m_report.Fail(kDocumentRoot("buffers", i), std::format("holds {} bytes, less than its byteLength of {}",
 					buffer.data.size(), buffer.byteLength));
 			}
 		}
@@ -197,9 +188,9 @@ private:
 	{
 		for (size_t i = 0; i < m_doc.bufferViews.size(); ++i)
 		{
-			document_path const at{ nullptr, "bufferViews", i };
+			document_path const at = kDocumentRoot("bufferViews", i);
 			BufferView const& view = m_doc.bufferViews[i];
-			m_report.Required({ &at, "buffer" }, view.buffer, m_doc.buffers.size(), "buffers");
+			m_report.Required(at("buffer"), view.buffer, m_doc.buffers.size(), "buffers");
 			Buffer const* const buffer = At(m_doc.buffers, view.buffer);
 			uint64_t const end = uint64_t{view.byteOffset} + view.byteLength;
 			if (buffer && end > buffer->byteLength)
@@ -214,19 +205,19 @@ private:
 		m_largest.resize(m_doc.accessors.size());
 		for (size_t i = 0; i < m_doc.accessors.size(); ++i)
 		{
-			document_path const at{ nullptr, "accessors", i };
+			document_path const at = kDocumentRoot("accessors", i);
 			Accessor const& accessor = m_doc.accessors[i];
-			m_report.Optional({ &at, "bufferView" }, accessor.bufferView, m_doc.bufferViews.size(), "bufferViews");
+			m_report.Optional(at("bufferView"), accessor.bufferView, m_doc.bufferViews.size(), "bufferViews");
 
 			bool const knownComponent = IsKnown(accessor.componentType);
 			bool const knownType = Accessor::GetNoComponentsInType(accessor.type) != 0;
 			if (!knownComponent)
 			{
-				m_report.Fail({ &at, "componentType" }, std::format("{} is not a component type", int(accessor.componentType)));
+				m_report.Fail(at("componentType"), std::format("{} is not a component type", int(accessor.componentType)));
 			}
 			if (!knownType)
 			{
-				m_report.Fail({ &at, "type" }, std::format("{} is not an element type", int(accessor.type)));
+				m_report.Fail(at("type"), std::format("{} is not an element type", int(accessor.type)));
 			}
 			if (!knownComponent || !knownType)
 			{
@@ -255,19 +246,19 @@ private:
 		{
 			return;
 		}
-		document_path const at{ &parent, "sparse" };
-		document_path const indices{ &at, "indices" };
-		document_path const values{ &at, "values" };
-		m_report.Required({ &indices, "bufferView" }, sparse.indices.bufferView, m_doc.bufferViews.size(), "bufferViews");
-		m_report.Required({ &values, "bufferView" }, sparse.values.bufferView, m_doc.bufferViews.size(), "bufferViews");
+		document_path const at = parent("sparse");
+		document_path const indices = at("indices");
+		document_path const values = at("values");
+		m_report.Required(indices("bufferView"), sparse.indices.bufferView, m_doc.bufferViews.size(), "bufferViews");
+		m_report.Required(values("bufferView"), sparse.values.bufferView, m_doc.bufferViews.size(), "bufferViews");
 		bool const knownIndex = IsUnsigned(sparse.indices.componentType);
 		if (!knownIndex)
 		{
-			m_report.Fail({ &indices, "componentType" }, std::format("{} is not an unsigned component type", int(sparse.indices.componentType)));
+			m_report.Fail(indices("componentType"), std::format("{} is not an unsigned component type", int(sparse.indices.componentType)));
 		}
 		if (sparse.count < 0 || uint32_t(sparse.count) > accessor.count)
 		{
-			m_report.Fail({ &at, "count" }, std::format("{} is not among the accessor's {} elements", sparse.count, accessor.count));
+			m_report.Fail(at("count"), std::format("{} is not among the accessor's {} elements", sparse.count, accessor.count));
 			return;
 		}
 		uint64_t const count = uint64_t(sparse.count);
@@ -279,15 +270,11 @@ private:
 		uint32_t const size = uint32_t(Accessor::GetComponentSizeInBytes(sparse.indices.componentType));
 		Extent(indices, sparse.indices.bufferView, sparse.indices.byteOffset, count * size);
 
-		auto const bytes = Bytes(sparse.indices.bufferView, sparse.indices.byteOffset);
-		if (!m_hasBytes || bytes.size() < count * size)
-		{
-			return;
-		}
+		std::byte const* const bytes = Bytes(sparse.indices.bufferView, sparse.indices.byteOffset, count * size);
 		int64_t previous = -1;
-		for (uint64_t i = 0; i < count; ++i)
+		for (uint64_t i = 0; bytes && i < count; ++i)
 		{
-			uint32_t const index = LargestOf(sparse.indices.componentType, bytes.data() + i * size, 1, size, 1);
+			uint32_t const index = LargestOf(sparse.indices.componentType, bytes + i * size, 1, size, 1);
 			if (index >= accessor.count || int64_t{index} <= previous)
 			{
 				m_report.Fail(indices, index >= accessor.count
@@ -319,22 +306,22 @@ private:
 		if (BufferView const* const view = At(m_doc.bufferViews, accessor.bufferView))
 		{
 			size_t const stride = view->byteStride ? view->byteStride : element;
-			auto const bytes = Bytes(accessor.bufferView, accessor.byteOffset);
-			if (bytes.size() < uint64_t{accessor.count - 1} * stride + element)
+			std::byte const* const bytes = Bytes(accessor.bufferView, accessor.byteOffset, uint64_t{accessor.count - 1} * stride + element);
+			if (!bytes)
 			{
 				return {};
 			}
-			largest = LargestOf(accessor.componentType, bytes.data(), accessor.count, stride, lanes);
+			largest = LargestOf(accessor.componentType, bytes, accessor.count, stride, lanes);
 		}
 		if (accessor.sparse.count > 0)
 		{
 			size_t const count = size_t(accessor.sparse.count);
-			auto const bytes = Bytes(accessor.sparse.values.bufferView, accessor.sparse.values.byteOffset);
-			if (bytes.size() < uint64_t{count} * element)
+			std::byte const* const bytes = Bytes(accessor.sparse.values.bufferView, accessor.sparse.values.byteOffset, uint64_t{count} * element);
+			if (!bytes)
 			{
 				return {};
 			}
-			largest = std::max(largest, LargestOf(accessor.componentType, bytes.data(), count, element, lanes));
+			largest = std::max(largest, LargestOf(accessor.componentType, bytes, count, element, lanes));
 		}
 		m_largest[index] = largest;
 		return largest;
@@ -344,8 +331,8 @@ private:
 	{
 		for (size_t i = 0; i < m_doc.images.size(); ++i)
 		{
-			document_path const at{ nullptr, "images", i };
-			m_report.Optional({ &at, "bufferView" }, m_doc.images[i].bufferView, m_doc.bufferViews.size(), "bufferViews");
+			document_path const at = kDocumentRoot("images", i);
+			m_report.Optional(at("bufferView"), m_doc.images[i].bufferView, m_doc.bufferViews.size(), "bufferViews");
 		}
 	}
 
@@ -353,9 +340,9 @@ private:
 	{
 		for (size_t i = 0; i < m_doc.textures.size(); ++i)
 		{
-			document_path const at{ nullptr, "textures", i };
-			m_report.Optional({ &at, "sampler" }, m_doc.textures[i].sampler, m_doc.samplers.size(), "samplers");
-			m_report.Optional({ &at, "source" }, m_doc.textures[i].source, m_doc.images.size(), "images");
+			document_path const at = kDocumentRoot("textures", i);
+			m_report.Optional(at("sampler"), m_doc.textures[i].sampler, m_doc.samplers.size(), "samplers");
+			m_report.Optional(at("source"), m_doc.textures[i].source, m_doc.images.size(), "images");
 		}
 	}
 
@@ -363,8 +350,8 @@ private:
 	{
 		for (size_t i = 0; i < m_doc.materials.size(); ++i)
 		{
-			document_path const at{ nullptr, "materials", i };
-			document_path const pbr{ &at, "pbrMetallicRoughness" };
+			document_path const at = kDocumentRoot("materials", i);
+			document_path const pbr = at("pbrMetallicRoughness");
 			Material const& material = m_doc.materials[i];
 			TextureInfo(at, "normalTexture", material.normalTexture.index);
 			TextureInfo(at, "occlusionTexture", material.occlusionTexture.index);
@@ -376,24 +363,43 @@ private:
 
 	void TextureInfo(document_path const& parent, char const* key, int64_t index)
 	{
-		document_path const at{ &parent, key };
-		m_report.Optional({ &at, "index" }, index, m_doc.textures.size(), "textures");
+		m_report.Optional(parent(key)("index"), index, m_doc.textures.size(), "textures");
+	}
+
+	// A joint number is a place in the joints of whichever skin a node pairs the mesh with, so a mesh's
+	// are held against the smallest of them.
+	void Pairings()
+	{
+		m_skins.resize(m_doc.meshes.size(), -1);
+		for (Node const& node : m_doc.nodes)
+		{
+			Skin const* const skin = At(m_doc.skins, node.skin);
+			if (!skin || !At(m_doc.meshes, node.mesh))
+			{
+				continue;
+			}
+			int64_t & held = m_skins[size_t(node.mesh)];
+			if (held == -1 || skin->joints.size() < m_doc.skins[size_t(held)].joints.size())
+			{
+				held = node.skin;
+			}
+		}
 	}
 
 	void Meshes()
 	{
 		for (size_t i = 0; i < m_doc.meshes.size(); ++i)
 		{
-			document_path const at{ nullptr, "meshes", i };
+			document_path const at = kDocumentRoot("meshes", i);
 			Mesh const& mesh = m_doc.meshes[i];
 			for (size_t k = 0; k < mesh.primitives.size(); ++k)
 			{
-				document_path const path{ &at, "primitives", k };
+				document_path const path = at("primitives", k);
 				Primitive const& primitive = mesh.primitives[k];
-				Geometry(path, primitive);
+				Geometry(path, primitive, m_skins[i]);
 				if (primitive.targets.size() != mesh.primitives[0].targets.size())
 				{
-					m_report.Fail({ &path, "targets" }, std::format("has {} morph targets, the mesh's first primitive has {}",
+					m_report.Fail(path("targets"), std::format("has {} morph targets, the mesh's first primitive has {}",
 						primitive.targets.size(), mesh.primitives[0].targets.size()));
 				}
 			}
@@ -405,7 +411,7 @@ private:
 	{
 		if (!weights.empty() && weights.size() != MorphTargets(mesh))
 		{
-			m_report.Fail({ &parent, "weights" }, std::format("has {} weights for {} morph targets", weights.size(), MorphTargets(mesh)));
+			m_report.Fail(parent("weights"), std::format("has {} weights for {} morph targets", weights.size(), MorphTargets(mesh)));
 		}
 	}
 
@@ -414,9 +420,9 @@ private:
 		return mesh.primitives.empty() ? 0 : mesh.primitives[0].targets.size();
 	}
 
-	void Geometry(document_path const& at, Primitive const& primitive)
+	void Geometry(document_path const& at, Primitive const& primitive, int64_t skin)
 	{
-		m_report.Optional({ &at, "material" }, primitive.material, m_doc.materials.size(), "materials");
+		m_report.Optional(at("material"), primitive.material, m_doc.materials.size(), "materials");
 
 		std::optional<uint32_t> vertices;
 		if (auto const position = primitive.attributes.find("POSITION"); position != primitive.attributes.end())
@@ -424,33 +430,32 @@ private:
 			if (Accessor const* const accessor = At(m_doc.accessors, position->second))
 			{
 				vertices = accessor->count;
-				document_path const path{ &at, "attributes" };
 				if (accessor->min.size() != 3 || accessor->max.size() != 3)
 				{
-					m_report.Fail({ &path, "POSITION" }, "has an accessor without a min and a max of 3 values");
+					m_report.Fail(at("attributes")("POSITION"), "has an accessor without a min and a max of 3 values");
 				}
 			}
 		}
-		Attributes({ &at, "attributes" }, primitive.attributes, false, vertices);
+		Attributes(at("attributes"), primitive.attributes, false, vertices, skin);
 		for (size_t i = 0; i < primitive.targets.size(); ++i)
 		{
-			Attributes({ &at, "targets", i }, primitive.targets[i], true, vertices);
+			Attributes(at("targets", i), primitive.targets[i], true, vertices, -1);
 		}
 
-		m_report.Optional({ &at, "indices" }, primitive.indices, m_doc.accessors.size(), "accessors");
+		m_report.Optional(at("indices"), primitive.indices, m_doc.accessors.size(), "accessors");
 		if (Accessor const* const accessor = At(m_doc.accessors, primitive.indices))
 		{
-			Indices({ &at, "indices" }, *accessor, size_t(primitive.indices), vertices.value_or(0));
+			Indices(at("indices"), *accessor, size_t(primitive.indices), vertices.value_or(0));
 		}
 	}
 
 	// `vertices` is what the primitive's other attributes agreed on, the first one seen when it has no
 	// POSITION.
-	void Attributes(document_path const& at, fx::gltf::Attributes const& attributes, bool morph, std::optional<uint32_t> & vertices)
+	void Attributes(document_path const& at, fx::gltf::Attributes const& attributes, bool morph, std::optional<uint32_t> & vertices, int64_t skin)
 	{
 		for (auto const& [name, index] : attributes)
 		{
-			document_path const path{ &at, name.c_str() };
+			document_path const path = at(name.c_str());
 			m_report.Required(path, index, m_doc.accessors.size(), "accessors");
 			Accessor const* const accessor = At(m_doc.accessors, index);
 			if (!accessor)
@@ -461,9 +466,9 @@ private:
 			{
 				m_report.Fail(path, std::format("is {}", NameOf(accessor->type)));
 			}
-			if (std::string_view(name).starts_with("JOINTS_") && !IsUnsigned(accessor->componentType))
+			if (std::string_view(name).starts_with("JOINTS_"))
 			{
-				m_report.Fail(path, std::format("has component type {}, which is not unsigned", int(accessor->componentType)));
+				Joints(path, *accessor, index, skin);
 			}
 			if (!vertices)
 			{
@@ -476,11 +481,25 @@ private:
 		}
 	}
 
+	void Joints(document_path const& at, Accessor const& accessor, size_t index, int64_t skin)
+	{
+		if (!IsUnsigned(accessor.componentType))
+		{
+			m_report.Fail(at, std::format("has component type {}, which is not unsigned", int(accessor.componentType)));
+			return;
+		}
+		Skin const* const held = At(m_doc.skins, skin);
+		auto const largest = held ? Largest(index) : std::nullopt;
+		if (largest && *largest >= held->joints.size())
+		{
+			m_report.Fail(at, std::format("holds joint {}, skin {} has {}", *largest, skin, held->joints.size()));
+		}
+	}
+
 	void Indices(document_path const& at, Accessor const& accessor, size_t index, uint32_t vertices)
 	{
-		if (accessor.type != Type::Scalar || !IsUnsigned(accessor.componentType))
+		if (!m_report.Shape(at, accessor, accessor.type == Type::Scalar && IsUnsigned(accessor.componentType), "an unsigned SCALAR"))
 		{
-			m_report.Fail(at, std::format("is {} of component type {}, not an unsigned SCALAR", NameOf(accessor.type), int(accessor.componentType)));
 			return;
 		}
 		// The readers take the indices as one array.
@@ -503,48 +522,36 @@ private:
 
 	void Nodes()
 	{
+		std::vector<int64_t> parents(m_doc.nodes.size(), -1);
 		for (size_t i = 0; i < m_doc.nodes.size(); ++i)
 		{
-			document_path const at{ nullptr, "nodes", i };
+			document_path const at = kDocumentRoot("nodes", i);
 			Node const& node = m_doc.nodes[i];
-			m_report.Optional({ &at, "camera" }, node.camera, m_doc.cameras.size(), "cameras");
-			m_report.Optional({ &at, "mesh" }, node.mesh, m_doc.meshes.size(), "meshes");
-			m_report.Optional({ &at, "skin" }, node.skin, m_doc.skins.size(), "skins");
+			m_report.Optional(at("camera"), node.camera, m_doc.cameras.size(), "cameras");
+			m_report.Optional(at("mesh"), node.mesh, m_doc.meshes.size(), "meshes");
+			m_report.Optional(at("skin"), node.skin, m_doc.skins.size(), "skins");
 			for (size_t k = 0; k < node.children.size(); ++k)
 			{
-				m_report.Required({ &at, "children", k }, node.children[k], m_doc.nodes.size(), "nodes");
+				m_report.Required(at("children", k), node.children[k], m_doc.nodes.size(), "nodes");
+				if (!At(m_doc.nodes, node.children[k]))
+				{
+					continue;
+				}
+				int64_t & parent = parents[size_t(node.children[k])];
+				if (parent != -1)
+				{
+					m_report.Fail(at("children", k), std::format("node {} is already a child of node {}", node.children[k], parent));
+					continue;
+				}
+				parent = int64_t(i);
 			}
 			if (Mesh const* const mesh = At(m_doc.meshes, node.mesh))
 			{
 				Weights(at, node.weights, *mesh);
 			}
 		}
-	}
 
-	void Forest()
-	{
-		std::vector<int64_t> parents(m_doc.nodes.size(), -1);
-		for (size_t i = 0; i < m_doc.nodes.size(); ++i)
-		{
-			document_path const at{ nullptr, "nodes", i };
-			auto const& children = m_doc.nodes[i].children;
-			for (size_t k = 0; k < children.size(); ++k)
-			{
-				if (!At(m_doc.nodes, children[k]))
-				{
-					continue;
-				}
-				int64_t & parent = parents[size_t(children[k])];
-				if (parent != -1)
-				{
-					m_report.Fail({ &at, "children", k }, std::format("node {} is already a child of node {}", children[k], parent));
-					continue;
-				}
-				parent = int64_t(i);
-			}
-		}
-
-		// Each node now has at most one parent, so a cycle is a climb that meets its own steps; a climb
+		// Each node has at most one of `parents`, so a cycle is a climb that meets its own steps; a climb
 		// stops where an earlier one has been, which keeps the whole of it linear.
 		std::vector<size_t> climbed(m_doc.nodes.size(), 0);
 		for (size_t i = 0; i < m_doc.nodes.size(); ++i)
@@ -557,20 +564,20 @@ private:
 			}
 			if (node != -1 && climbed[size_t(node)] == i + 1)
 			{
-				m_report.Fail({ nullptr, "nodes", size_t(node) }, "is its own ancestor");
+				m_report.Fail(kDocumentRoot("nodes", size_t(node)), "is its own ancestor");
 			}
 		}
 	}
 
 	void Scenes()
 	{
-		m_report.Optional({ nullptr, "scene" }, m_doc.scene, m_doc.scenes.size(), "scenes");
+		m_report.Optional(kDocumentRoot("scene"), m_doc.scene, m_doc.scenes.size(), "scenes");
 		for (size_t i = 0; i < m_doc.scenes.size(); ++i)
 		{
-			document_path const at{ nullptr, "scenes", i };
+			document_path const at = kDocumentRoot("scenes", i);
 			for (size_t k = 0; k < m_doc.scenes[i].nodes.size(); ++k)
 			{
-				m_report.Required({ &at, "nodes", k }, m_doc.scenes[i].nodes[k], m_doc.nodes.size(), "nodes");
+				m_report.Required(at("nodes", k), m_doc.scenes[i].nodes[k], m_doc.nodes.size(), "nodes");
 			}
 		}
 	}
@@ -579,79 +586,29 @@ private:
 	{
 		for (size_t i = 0; i < m_doc.skins.size(); ++i)
 		{
-			document_path const at{ nullptr, "skins", i };
+			document_path const at = kDocumentRoot("skins", i);
 			Skin const& skin = m_doc.skins[i];
-			m_report.Optional({ &at, "skeleton" }, skin.skeleton, m_doc.nodes.size(), "nodes");
+			m_report.Optional(at("skeleton"), skin.skeleton, m_doc.nodes.size(), "nodes");
 			for (size_t k = 0; k < skin.joints.size(); ++k)
 			{
-				m_report.Required({ &at, "joints", k }, skin.joints[k], m_doc.nodes.size(), "nodes");
+				m_report.Required(at("joints", k), skin.joints[k], m_doc.nodes.size(), "nodes");
 			}
 			if (skin.joints.empty())
 			{
-				m_report.Fail({ &at, "joints" }, "names no node");
+				m_report.Fail(at("joints"), "names no node");
 			}
 
-			document_path const path{ &at, "inverseBindMatrices" };
+			document_path const path = at("inverseBindMatrices");
 			m_report.Optional(path, skin.inverseBindMatrices, m_doc.accessors.size(), "accessors");
 			Accessor const* const matrices = At(m_doc.accessors, skin.inverseBindMatrices);
 			if (!matrices)
 			{
 				continue;
 			}
-			if (matrices->type != Type::Mat4 || matrices->componentType != ComponentType::Float)
-			{
-				m_report.Fail(path, std::format("is {} of component type {}, not a FLOAT MAT4", NameOf(matrices->type), int(matrices->componentType)));
-			}
-			if (matrices->count != skin.joints.size())
+			m_report.Shape(path, *matrices, matrices->type == Type::Mat4 && matrices->componentType == ComponentType::Float, "a FLOAT MAT4");
+			if (matrices->count < skin.joints.size())
 			{
 				m_report.Fail(path, std::format("has {} matrices for {} joints", matrices->count, skin.joints.size()));
-			}
-		}
-	}
-
-	// A joint number is a place in the joints of whichever skin a node pairs the mesh with, so a mesh's
-	// are held against the smallest of them.
-	void Skinning()
-	{
-		std::vector<int64_t> smallest(m_doc.meshes.size(), -1);
-		for (Node const& node : m_doc.nodes)
-		{
-			Skin const* const skin = At(m_doc.skins, node.skin);
-			if (!skin || !At(m_doc.meshes, node.mesh))
-			{
-				continue;
-			}
-			int64_t & held = smallest[size_t(node.mesh)];
-			if (held == -1 || skin->joints.size() < m_doc.skins[size_t(held)].joints.size())
-			{
-				held = node.skin;
-			}
-		}
-
-		for (size_t i = 0; i < m_doc.meshes.size(); ++i)
-		{
-			if (smallest[i] == -1)
-			{
-				continue;
-			}
-			document_path const at{ nullptr, "meshes", i };
-			size_t const joints = m_doc.skins[size_t(smallest[i])].joints.size();
-			for (size_t k = 0; k < m_doc.meshes[i].primitives.size(); ++k)
-			{
-				document_path const primitive{ &at, "primitives", k };
-				document_path const attributes{ &primitive, "attributes" };
-				for (auto const& [name, index] : m_doc.meshes[i].primitives[k].attributes)
-				{
-					Accessor const* const accessor = At(m_doc.accessors, index);
-					if (!accessor || !std::string_view(name).starts_with("JOINTS_") || !IsUnsigned(accessor->componentType))
-					{
-						continue;
-					}
-					if (auto const largest = Largest(index); largest && *largest >= joints)
-					{
-						m_report.Fail({ &attributes, name.c_str() }, std::format("holds joint {}, skin {} has {}", *largest, smallest[i], joints));
-					}
-				}
 			}
 		}
 	}
@@ -660,27 +617,33 @@ private:
 	{
 		for (size_t i = 0; i < m_doc.animations.size(); ++i)
 		{
-			document_path const at{ nullptr, "animations", i };
+			document_path const at = kDocumentRoot("animations", i);
 			Animation const& animation = m_doc.animations[i];
 			for (size_t k = 0; k < animation.samplers.size(); ++k)
 			{
-				document_path const path{ &at, "samplers", k };
+				document_path const path = at("samplers", k);
 				Animation::Sampler const& sampler = animation.samplers[k];
-				m_report.Required({ &path, "input" }, sampler.input, m_doc.accessors.size(), "accessors");
-				m_report.Required({ &path, "output" }, sampler.output, m_doc.accessors.size(), "accessors");
+				m_report.Required(path("input"), sampler.input, m_doc.accessors.size(), "accessors");
+				m_report.Required(path("output"), sampler.output, m_doc.accessors.size(), "accessors");
 				Accessor const* const input = At(m_doc.accessors, sampler.input);
-				if (input && (input->type != Type::Scalar || input->componentType != ComponentType::Float))
+				if (input)
 				{
-					m_report.Fail({ &path, "input" }, std::format("is {} of component type {}, not a FLOAT SCALAR", NameOf(input->type), int(input->componentType)));
+					m_report.Shape(path("input"), *input, input->type == Type::Scalar && input->componentType == ComponentType::Float, "a FLOAT SCALAR");
 				}
 				if (input && input->count == 0)
 				{
-					m_report.Fail({ &path, "input" }, "has no keys");
+					m_report.Fail(path("input"), "has no keys");
+				}
+				// A sampler no channel names is read too.
+				Accessor const* const output = At(m_doc.accessors, sampler.output);
+				if (output && output->type > Type::Vec4)
+				{
+					m_report.Fail(path("output"), std::format("is {}, which no path takes", NameOf(output->type)));
 				}
 			}
 			for (size_t k = 0; k < animation.channels.size(); ++k)
 			{
-				Channel({ &at, "channels", k }, animation, animation.channels[k]);
+				Channel(at("channels", k), animation, animation.channels[k]);
 			}
 		}
 	}
@@ -688,9 +651,8 @@ private:
 	void Channel(document_path const& at, Animation const& animation, Animation::Channel const& channel)
 	{
 		using Path = Animation::Channel::Target::Path;
-		document_path const target{ &at, "target" };
-		m_report.Required({ &at, "sampler" }, channel.sampler, animation.samplers.size(), "samplers");
-		m_report.Optional({ &target, "node" }, channel.target.node, m_doc.nodes.size(), "nodes");
+		m_report.Required(at("sampler"), channel.sampler, animation.samplers.size(), "samplers");
+		m_report.Optional(at("target")("node"), channel.target.node, m_doc.nodes.size(), "nodes");
 
 		Animation::Sampler const* const sampler = At(animation.samplers, channel.sampler);
 		Accessor const* const input = sampler ? At(m_doc.accessors, sampler->input) : nullptr;
@@ -732,6 +694,7 @@ private:
 	bool m_hasBytes;
 	validation_report m_report;
 	std::vector<std::optional<uint32_t>> m_largest; // one per accessor, filled where it is asked for
+	std::vector<int64_t> m_skins;                   // one per mesh: the smallest a node pairs it with, or -1
 };
 
 }

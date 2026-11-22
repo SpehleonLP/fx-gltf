@@ -1,11 +1,13 @@
 #pragma once
 // How a validation pass over a glTF document says what is wrong with it.
 
+#include "gltf.h"
 #include "gltf_validate.h"
 #include "Support/load_record.h"
 
 #include <algorithm>
 #include <format>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -13,15 +15,17 @@
 namespace fx::gltf
 {
 
-// Where a pass is in the document, spelled out only when something there is wrong. `key` is null at
-// the root, and `index` is kNoIndex where the key is no array.
+// Where a pass is in the document, spelled out only when something there is wrong. A path points at its
+// parent, so a name longer than one key lives as long as the expression that spells it: at("a")("b").
 struct document_path
 {
 	static constexpr size_t kNoIndex = SIZE_MAX;
 
 	document_path const* parent{nullptr};
-	char const* key{nullptr};
-	size_t index{kNoIndex};
+	char const* key{nullptr}; // null at the root
+	size_t index{kNoIndex};   // kNoIndex where the key is no array
+
+	document_path operator()(char const* name, size_t at = kNoIndex) const { return { this, name, at }; }
 
 	std::vector<std::string> Segments() const
 	{
@@ -41,6 +45,14 @@ struct document_path
 		return path;
 	}
 };
+
+inline constexpr document_path kDocumentRoot{};
+
+inline char const* NameOf(Accessor::Type type)
+{
+	char const* const names[] = { "no type", "SCALAR", "VEC2", "VEC3", "VEC4", "MAT2", "MAT3", "MAT4" };
+	return size_t(type) < std::size(names) ? names[size_t(type)] : "no type";
+}
 
 class validation_report
 {
@@ -69,6 +81,16 @@ public:
 		{
 			Required(at, index, size, what);
 		}
+	}
+
+	// Whether an accessor has the shape `wanted` names, which is what `has` says.
+	bool Shape(document_path const& at, Accessor const& accessor, bool has, char const* wanted)
+	{
+		if (!has)
+		{
+			Fail(at, std::format("is {} of component type {}, not {}", NameOf(accessor.type), int(accessor.componentType), wanted));
+		}
+		return has;
 	}
 
 	// Whether the pass found nothing; says what the list leaves out.

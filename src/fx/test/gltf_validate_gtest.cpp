@@ -32,6 +32,7 @@ using fx::gltf::Document;
 using CT = Accessor::ComponentType;
 using AT = Accessor::Type;
 using Path = fx::gltf::Animation::Channel::Target::Path;
+constexpr auto Cubic = fx::gltf::Animation::Sampler::Type::CubicSpline;
 
 std::string Join(std::vector<std::string> const& path)
 {
@@ -82,10 +83,11 @@ uint32_t Add(Document & doc, CT component, AT type, std::vector<T> const& values
 	return uint32_t(doc.accessors.size()) - 1;
 }
 
-// Where Good() keeps what the rows below break.
+// Where Good() keeps what the rows below break. It has two of everything, and the rows break the second.
 enum : uint32_t
 {
-	kPosition, kJoints, kWeights, kIndices, kMatrices, kTimes, kMoves, kMorphs, kMorph, kNormal, kTangent, kTexCoord, kColor, kTurns
+	kPosition, kJoints, kWeights, kIndices, kMatrices, kTimes, kMoves, kMorphs, kMorph, kNormal, kTangent, kTexCoord, kColor, kTurns, kJoints1, kWeights1,
+	kRotations, kShorts, kWhole // one row's own
 };
 
 void MakeSparse(Document & doc, Accessor & accessor, std::vector<uint16_t> const& indices)
@@ -105,11 +107,13 @@ Document Good()
 	doc.accessors[kPosition].min = doc.accessors[kPosition].max = { 0, 0, 0 };
 	Add(doc, CT::UnsignedByte, AT::Vec4, std::vector<uint8_t>{ 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1 });
 	Add(doc, CT::Float, AT::Vec4, floats(16));
-	Add(doc, CT::UnsignedShort, AT::Scalar, std::vector<uint16_t>{ 0, 1, 2, 1, 2, 3 });
+	Add(doc, CT::UnsignedShort, AT::Scalar, std::vector<uint16_t>{ 0, 0, 0, 1, 2, 1, 2, 3 });
+	doc.accessors[kIndices].byteOffset = 4;
+	doc.accessors[kIndices].count = 6;
 	Add(doc, CT::Float, AT::Mat4, floats(32));
 	Add(doc, CT::Float, AT::Scalar, std::vector<float>{ 0, 1 });
 	Add(doc, CT::Float, AT::Vec3, floats(6));
-	Add(doc, CT::Float, AT::Scalar, floats(2));
+	Add(doc, CT::Float, AT::Scalar, floats(4));
 	Accessor morph;
 	morph.componentType = CT::Float;
 	morph.type = AT::Vec3;
@@ -120,61 +124,78 @@ Document Good()
 	Add(doc, CT::Float, AT::Vec4, floats(16));
 	Add(doc, CT::Float, AT::Vec2, floats(8));
 	Add(doc, CT::Float, AT::Vec4, floats(16));
-	Add(doc, CT::Float, AT::Vec4, floats(8));
+	Add(doc, CT::Float, AT::Vec4, floats(24));
+	// Four vertices of a FLOAT VEC4 and, after it, an unsigned short VEC4.
+	Add(doc, CT::UnsignedShort, AT::Vec4, std::vector<uint16_t>(4 * 12));
+	doc.bufferViews.back().byteStride = 24;
+	doc.accessors[kJoints1].byteOffset = 16;
+	doc.accessors[kJoints1].count = 4;
+	doc.accessors.push_back(doc.accessors[kJoints1]);
+	doc.accessors[kWeights1].byteOffset = 0;
+	doc.accessors[kWeights1].componentType = CT::Float;
 
-	fx::gltf::Image image;
-	image.bufferView = AddView(doc, std::vector<uint8_t>(4));
-	doc.images.push_back(std::move(image));
-	doc.samplers.emplace_back();
-	fx::gltf::Texture texture;
-	texture.sampler = texture.source = 0;
-	doc.textures.push_back(std::move(texture));
-	fx::gltf::Material material;
-	material.normalTexture.index = material.occlusionTexture.index = material.emissiveTexture.index = 0;
-	material.pbrMetallicRoughness.baseColorTexture.index = material.pbrMetallicRoughness.metallicRoughnessTexture.index = 0;
-	doc.materials.push_back(std::move(material));
-	doc.cameras.emplace_back();
-
-	fx::gltf::Primitive primitive;
-	primitive.attributes = { { "POSITION", kPosition }, { "NORMAL", kNormal }, { "TANGENT", kTangent }, { "TEXCOORD_0", kTexCoord },
-		{ "COLOR_0", kColor }, { "JOINTS_0", kJoints }, { "WEIGHTS_0", kWeights }, { "_CUSTOM", kWeights } };
-	primitive.targets = { { { "POSITION", kMorph } } };
-	primitive.indices = kIndices;
-	primitive.material = 0;
-	fx::gltf::Mesh mesh;
-	mesh.weights = { 0 };
-	mesh.primitives = { primitive, primitive };
-	doc.meshes.push_back(std::move(mesh));
-
-	doc.nodes.resize(3);
-	doc.nodes[0].camera = doc.nodes[0].mesh = doc.nodes[0].skin = 0;
-	doc.nodes[0].weights = { 0 };
-	doc.nodes[0].children = { 1 };
-	doc.nodes[1].children = { 2 };
-	fx::gltf::Scene scene;
-	scene.nodes = { 0 };
-	doc.scenes.push_back(std::move(scene));
-	doc.scene = 0;
-	fx::gltf::Skin skin;
-	skin.joints = { 1, 2 };
-	skin.inverseBindMatrices = kMatrices;
-	skin.skeleton = 1;
-	doc.skins.push_back(std::move(skin));
-
-	fx::gltf::Animation animation;
-	animation.samplers.resize(3);
-	animation.channels.resize(3);
-	uint32_t const outputs[] = { kMoves, kMorphs, kTurns };
-	Path const paths[] = { Path::Translation, Path::Weights, Path::Rotation };
-	for (int32_t i = 0; i < 3; ++i)
+	for (int32_t i = 0; i < 2; ++i)
 	{
-		animation.samplers[size_t(i)].input = kTimes;
-		animation.samplers[size_t(i)].output = int32_t(outputs[i]);
-		animation.channels[size_t(i)].sampler = i;
-		animation.channels[size_t(i)].target.node = 0;
-		animation.channels[size_t(i)].target.path = paths[i];
+		fx::gltf::Image image;
+		image.bufferView = AddView(doc, std::vector<uint8_t>(4));
+		doc.images.push_back(std::move(image));
+		doc.samplers.emplace_back();
+		fx::gltf::Texture texture;
+		texture.sampler = texture.source = i;
+		doc.textures.push_back(std::move(texture));
+		fx::gltf::Material material;
+		material.normalTexture.index = material.occlusionTexture.index = material.emissiveTexture.index = i;
+		material.pbrMetallicRoughness.baseColorTexture.index = material.pbrMetallicRoughness.metallicRoughnessTexture.index = i;
+		doc.materials.push_back(std::move(material));
+		doc.cameras.emplace_back();
+
+		fx::gltf::Primitive primitive;
+		primitive.attributes = { { "POSITION", kPosition }, { "NORMAL", kNormal }, { "TANGENT", kTangent }, { "TEXCOORD_0", kTexCoord },
+			{ "COLOR_0", kColor }, { "JOINTS_0", kJoints }, { "WEIGHTS_0", kWeights }, { "JOINTS_1", kJoints1 }, { "WEIGHTS_1", kWeights1 },
+			{ "_CUSTOM", kWeights } };
+		primitive.targets = { { { "POSITION", kMorph } }, { { "POSITION", kMorph } } };
+		primitive.indices = kIndices;
+		primitive.material = i;
+		fx::gltf::Mesh mesh;
+		mesh.weights = { 0, 0 };
+		mesh.primitives = { primitive, primitive };
+		doc.meshes.push_back(std::move(mesh));
+
+		fx::gltf::Node node;
+		node.camera = node.mesh = node.skin = i;
+		node.weights = { 0, 0 };
+		doc.nodes.push_back(std::move(node));
+
+		fx::gltf::Skin skin;
+		skin.joints = { 1, 2 };
+		skin.inverseBindMatrices = kMatrices;
+		skin.skeleton = 1;
+		doc.skins.push_back(std::move(skin));
+
+		fx::gltf::Animation animation;
+		animation.samplers.resize(3);
+		animation.channels.resize(3);
+		uint32_t const outputs[] = { kMoves, kMorphs, kTurns };
+		Path const paths[] = { Path::Translation, Path::Weights, Path::Rotation };
+		for (int32_t k = 0; k < 3; ++k)
+		{
+			animation.samplers[size_t(k)].input = kTimes;
+			animation.samplers[size_t(k)].output = int32_t(outputs[k]);
+			animation.channels[size_t(k)].sampler = k;
+			animation.channels[size_t(k)].target.node = i;
+			animation.channels[size_t(k)].target.path = paths[k];
+		}
+		animation.samplers[2].interpolation = Cubic;
+		doc.animations.push_back(std::move(animation));
 	}
-	doc.animations.push_back(std::move(animation));
+
+	doc.nodes.resize(5);
+	doc.nodes[0].children = { 1, 3 };
+	doc.nodes[1].children = { 2 };
+	doc.scenes.resize(2);
+	doc.scenes[0].nodes = { 0 };
+	doc.scenes[1].nodes = { 0, 4 };
+	doc.scene = 1;
 	return doc;
 }
 
@@ -188,10 +209,20 @@ bool Passes(Document const& doc, load_record & record, fx::gltf::buffer_bytes by
 }
 
 template <typename T>
-void Write(Document & doc, uint32_t accessor, size_t lane, T value)
+void Write(Document & doc, uint32_t accessor, size_t element, size_t lane, T value)
 {
-	auto const& view = doc.bufferViews[size_t(doc.accessors[accessor].bufferView)];
-	std::memcpy(doc.buffers[0].data.data() + view.byteOffset + lane * sizeof(T), &value, sizeof(T));
+	Accessor const& it = doc.accessors[accessor];
+	auto const& view = doc.bufferViews[size_t(it.bufferView)];
+	size_t const stride = view.byteStride ? view.byteStride : size_t(it.GetTypeSizeInBytes());
+	std::memcpy(doc.buffers[0].data.data() + view.byteOffset + it.byteOffset + element * stride + lane * sizeof(T), &value, sizeof(T));
+}
+
+// Puts `value` in place of one lane of element 0 of an accessor of unsigned shorts.
+void Substitute(Document & doc, uint32_t accessor, size_t lane, uint16_t value)
+{
+	MakeSparse(doc, doc.accessors[accessor], { 0 });
+	auto const& view = doc.bufferViews[doc.accessors[accessor].sparse.values.bufferView];
+	std::memcpy(doc.buffers[0].data.data() + view.byteOffset + lane * sizeof(value), &value, sizeof(value));
 }
 
 void WriteSparseIndex(Document & doc, size_t at, uint16_t value)
@@ -215,36 +246,36 @@ struct index_row
 	  [](Document const& doc) { return doc.array.size(); } }
 
 index_row const kIndexRows[] = {
-	INDEX_ROW("accessors/[0]/bufferView", Optional, accessors[0].bufferView, bufferViews),
+	INDEX_ROW("accessors/[15]/bufferView", Optional, accessors[kWeights1].bufferView, bufferViews),
 	INDEX_ROW("accessors/[8]/sparse/indices/bufferView", Unsigned, accessors[kMorph].sparse.indices.bufferView, bufferViews),
 	INDEX_ROW("accessors/[8]/sparse/values/bufferView", Unsigned, accessors[kMorph].sparse.values.bufferView, bufferViews),
-	INDEX_ROW("bufferViews/[0]/buffer", Required, bufferViews[0].buffer, buffers),
-	INDEX_ROW("images/[0]/bufferView", Optional, images[0].bufferView, bufferViews),
-	INDEX_ROW("textures/[0]/sampler", Optional, textures[0].sampler, samplers),
-	INDEX_ROW("textures/[0]/source", Optional, textures[0].source, images),
-	INDEX_ROW("materials/[0]/normalTexture/index", Optional, materials[0].normalTexture.index, textures),
-	INDEX_ROW("materials/[0]/occlusionTexture/index", Optional, materials[0].occlusionTexture.index, textures),
-	INDEX_ROW("materials/[0]/emissiveTexture/index", Optional, materials[0].emissiveTexture.index, textures),
-	INDEX_ROW("materials/[0]/pbrMetallicRoughness/baseColorTexture/index", Optional, materials[0].pbrMetallicRoughness.baseColorTexture.index, textures),
-	INDEX_ROW("materials/[0]/pbrMetallicRoughness/metallicRoughnessTexture/index", Optional, materials[0].pbrMetallicRoughness.metallicRoughnessTexture.index, textures),
-	INDEX_ROW("meshes/[0]/primitives/[0]/material", Optional, meshes[0].primitives[0].material, materials),
-	INDEX_ROW("meshes/[0]/primitives/[0]/indices", Optional, meshes[0].primitives[0].indices, accessors),
-	INDEX_ROW("meshes/[0]/primitives/[0]/attributes/POSITION", Unsigned, meshes[0].primitives[0].attributes["POSITION"], accessors),
-	INDEX_ROW("meshes/[0]/primitives/[0]/attributes/_CUSTOM", Unsigned, meshes[0].primitives[0].attributes["_CUSTOM"], accessors),
-	INDEX_ROW("meshes/[0]/primitives/[0]/targets/[0]/POSITION", Unsigned, meshes[0].primitives[0].targets[0]["POSITION"], accessors),
-	INDEX_ROW("nodes/[0]/camera", Optional, nodes[0].camera, cameras),
-	INDEX_ROW("nodes/[0]/mesh", Optional, nodes[0].mesh, meshes),
-	INDEX_ROW("nodes/[0]/skin", Optional, nodes[0].skin, skins),
-	INDEX_ROW("nodes/[0]/children/[0]", Required, nodes[0].children[0], nodes),
+	INDEX_ROW("bufferViews/[17]/buffer", Required, bufferViews[17].buffer, buffers),
+	INDEX_ROW("images/[1]/bufferView", Optional, images[1].bufferView, bufferViews),
+	INDEX_ROW("textures/[1]/sampler", Optional, textures[1].sampler, samplers),
+	INDEX_ROW("textures/[1]/source", Optional, textures[1].source, images),
+	INDEX_ROW("materials/[1]/normalTexture/index", Optional, materials[1].normalTexture.index, textures),
+	INDEX_ROW("materials/[1]/occlusionTexture/index", Optional, materials[1].occlusionTexture.index, textures),
+	INDEX_ROW("materials/[1]/emissiveTexture/index", Optional, materials[1].emissiveTexture.index, textures),
+	INDEX_ROW("materials/[1]/pbrMetallicRoughness/baseColorTexture/index", Optional, materials[1].pbrMetallicRoughness.baseColorTexture.index, textures),
+	INDEX_ROW("materials/[1]/pbrMetallicRoughness/metallicRoughnessTexture/index", Optional, materials[1].pbrMetallicRoughness.metallicRoughnessTexture.index, textures),
+	INDEX_ROW("meshes/[1]/primitives/[1]/material", Optional, meshes[1].primitives[1].material, materials),
+	INDEX_ROW("meshes/[1]/primitives/[1]/indices", Optional, meshes[1].primitives[1].indices, accessors),
+	INDEX_ROW("meshes/[1]/primitives/[1]/attributes/POSITION", Unsigned, meshes[1].primitives[1].attributes["POSITION"], accessors),
+	INDEX_ROW("meshes/[1]/primitives/[1]/attributes/_CUSTOM", Unsigned, meshes[1].primitives[1].attributes["_CUSTOM"], accessors),
+	INDEX_ROW("meshes/[1]/primitives/[1]/targets/[1]/POSITION", Unsigned, meshes[1].primitives[1].targets[1]["POSITION"], accessors),
+	INDEX_ROW("nodes/[1]/camera", Optional, nodes[1].camera, cameras),
+	INDEX_ROW("nodes/[1]/mesh", Optional, nodes[1].mesh, meshes),
+	INDEX_ROW("nodes/[1]/skin", Optional, nodes[1].skin, skins),
+	INDEX_ROW("nodes/[0]/children/[1]", Required, nodes[0].children[1], nodes),
 	INDEX_ROW("scene", Optional, scene, scenes),
-	INDEX_ROW("scenes/[0]/nodes/[0]", Unsigned, scenes[0].nodes[0], nodes),
-	INDEX_ROW("skins/[0]/inverseBindMatrices", Optional, skins[0].inverseBindMatrices, accessors),
-	INDEX_ROW("skins/[0]/skeleton", Optional, skins[0].skeleton, nodes),
-	INDEX_ROW("skins/[0]/joints/[1]", Unsigned, skins[0].joints[1], nodes),
-	INDEX_ROW("animations/[0]/samplers/[0]/input", Required, animations[0].samplers[0].input, accessors),
-	INDEX_ROW("animations/[0]/samplers/[0]/output", Required, animations[0].samplers[0].output, accessors),
-	INDEX_ROW("animations/[0]/channels/[0]/sampler", Required, animations[0].channels[0].sampler, animations[0].samplers),
-	INDEX_ROW("animations/[0]/channels/[0]/target/node", Optional, animations[0].channels[0].target.node, nodes),
+	INDEX_ROW("scenes/[1]/nodes/[1]", Unsigned, scenes[1].nodes[1], nodes),
+	INDEX_ROW("skins/[1]/inverseBindMatrices", Optional, skins[1].inverseBindMatrices, accessors),
+	INDEX_ROW("skins/[1]/skeleton", Optional, skins[1].skeleton, nodes),
+	INDEX_ROW("skins/[1]/joints/[1]", Unsigned, skins[1].joints[1], nodes),
+	INDEX_ROW("animations/[1]/samplers/[2]/input", Required, animations[1].samplers[2].input, accessors),
+	INDEX_ROW("animations/[1]/samplers/[2]/output", Required, animations[1].samplers[2].output, accessors),
+	INDEX_ROW("animations/[1]/channels/[2]/sampler", Required, animations[1].channels[2].sampler, animations[1].samplers),
+	INDEX_ROW("animations/[1]/channels/[2]/target/node", Optional, animations[1].channels[2].target.node, nodes),
 };
 #undef INDEX_ROW
 
@@ -300,7 +331,7 @@ struct break_row
 
 fx::gltf::Primitive & Prim(Document & doc)
 {
-	return doc.meshes[0].primitives[0];
+	return doc.meshes[1].primitives[1];
 }
 
 fx::gltf::BufferView & ViewOf(Document & doc, uint32_t accessor)
@@ -308,32 +339,44 @@ fx::gltf::BufferView & ViewOf(Document & doc, uint32_t accessor)
 	return doc.bufferViews[size_t(doc.accessors[accessor].bufferView)];
 }
 
-void Dangle(Document & doc, char const* name, AT type, uint32_t count)
+uint32_t Zeros(Document & doc, AT type, uint32_t count)
 {
 	Accessor accessor;
 	accessor.componentType = CT::Float;
 	accessor.type = type;
 	accessor.count = count;
 	doc.accessors.push_back(std::move(accessor));
-	Prim(doc).attributes[name] = uint32_t(doc.accessors.size()) - 1;
+	return uint32_t(doc.accessors.size()) - 1;
+}
+
+void Dangle(Document & doc, char const* name, AT type, uint32_t count)
+{
+	Prim(doc).attributes[name] = Zeros(doc, type, count);
+}
+
+// Gives a sampler an output of as many elements as it had.
+void Retype(Document & doc, size_t sampler, AT type)
+{
+	int32_t & output = doc.animations[1].samplers[sampler].output;
+	output = int32_t(Zeros(doc, type, doc.accessors[size_t(output)].count));
 }
 
 break_row const kBreaks[] = {
 	// 2: extents
-	{ "view past its buffer", "bufferViews/[0]", [](Document & doc) { doc.bufferViews[0].byteLength = doc.buffers[0].byteLength + 1; } },
-	{ "view offset past its buffer", "bufferViews/[0]", [](Document & doc) { doc.bufferViews[0].byteOffset = doc.buffers[0].byteLength; } },
-	{ "view extent wraps 32 bits", "bufferViews/[0]", [](Document & doc) { doc.bufferViews[0].byteOffset = UINT32_MAX - 3; doc.bufferViews[0].byteLength = 48; } },
-	{ "accessor one past its view", "accessors/[0]", [](Document & doc) { doc.accessors[kPosition].byteOffset = 1; } },
+	{ "view past its buffer", "bufferViews/[17]", [](Document & doc) { doc.bufferViews[17].byteLength = doc.buffers[0].byteLength + 1; } },
+	{ "view offset past its buffer", "bufferViews/[17]", [](Document & doc) { doc.bufferViews[17].byteOffset = doc.buffers[0].byteLength; } },
+	{ "view extent wraps 32 bits", "bufferViews/[17]", [](Document & doc) { doc.bufferViews[17].byteOffset = UINT32_MAX - 3; doc.bufferViews[17].byteLength = 48; } },
+	{ "accessor one past its view", "accessors/[13]", [](Document & doc) { doc.accessors[kTurns].byteOffset = 1; } },
 	{ "accessor count past its view", "accessors/[5]", [](Document & doc) { doc.accessors[kTimes].count = 3; } },
-	{ "accessor offset wraps 32 bits", "accessors/[0]", [](Document & doc) { doc.accessors[kPosition].byteOffset = UINT32_MAX - 11; } },
-	{ "accessor count times stride wraps 64 bits' low half", "accessors/[0]", [](Document & doc) { doc.accessors[kPosition].count = 0x15555556u; ViewOf(doc, kPosition).byteStride = 12; } },
-	{ "empty accessor past its view", "accessors/[0]", [](Document & doc) { doc.accessors[kPosition].count = 0; doc.accessors[kPosition].byteOffset = 49; } },
-	{ "stride puts the last element past the view", "accessors/[0]", [](Document & doc) { ViewOf(doc, kPosition).byteStride = 16; } },
-	{ "stride smaller than the element", "accessors/[0]", [](Document & doc) { ViewOf(doc, kPosition).byteStride = 8; } },
-	{ "unknown component type", "accessors/[0]/componentType", [](Document & doc) { doc.accessors[kPosition].componentType = CT(5127); } },
-	{ "no component type", "accessors/[0]/componentType", [](Document & doc) { doc.accessors[kPosition].componentType = CT::None; } },
-	{ "signed int component", "accessors/[0]/componentType", [](Document & doc) { doc.accessors[kPosition].componentType = CT::Int; } },
-	{ "no element type", "accessors/[0]/type", [](Document & doc) { doc.accessors[kPosition].type = AT::None; } },
+	{ "accessor offset wraps 32 bits", "accessors/[13]", [](Document & doc) { doc.accessors[kTurns].byteOffset = UINT32_MAX - 15; } },
+	{ "accessor count times stride wraps 64 bits' low half", "accessors/[13]", [](Document & doc) { doc.accessors[kTurns].count = 0x10000001u; ViewOf(doc, kTurns).byteStride = 16; } },
+	{ "empty accessor past its view", "accessors/[13]", [](Document & doc) { doc.accessors[kTurns].count = 0; doc.accessors[kTurns].byteOffset = 97; } },
+	{ "stride puts the last element past the view", "accessors/[13]", [](Document & doc) { ViewOf(doc, kTurns).byteStride = 20; } },
+	{ "stride smaller than the element", "accessors/[13]", [](Document & doc) { ViewOf(doc, kTurns).byteStride = 8; } },
+	{ "unknown component type", "accessors/[13]/componentType", [](Document & doc) { doc.accessors[kTurns].componentType = CT(5127); } },
+	{ "no component type", "accessors/[13]/componentType", [](Document & doc) { doc.accessors[kTurns].componentType = CT::None; } },
+	{ "signed int component", "accessors/[13]/componentType", [](Document & doc) { doc.accessors[kTurns].componentType = CT::Int; } },
+	{ "no element type", "accessors/[13]/type", [](Document & doc) { doc.accessors[kTurns].type = AT::None; } },
 	{ "sparse count past the accessor", "accessors/[8]/sparse/count", [](Document & doc) { doc.accessors[kMorph].sparse.count = 5; } },
 	{ "negative sparse count", "accessors/[8]/sparse/count", [](Document & doc) { doc.accessors[kMorph].sparse.count = -1; } },
 	{ "sparse index type is signed", "accessors/[8]/sparse/indices/componentType", [](Document & doc) { doc.accessors[kMorph].sparse.indices.componentType = CT::Short; } },
@@ -346,82 +389,102 @@ break_row const kBreaks[] = {
 	{ "buffer shorter than its length", "buffers/[0]", [](Document & doc) { doc.buffers[0].data.pop_back(); }, true },
 	{ "file shorter than the length", "buffers/[1]", [](Document & doc) { doc.buffers.emplace_back().byteLength = 4; doc.buffers[1].uri = "unread.bin"; }, true },
 	{ "accessor in a buffer nothing filled", "buffers/[1]", [](Document & doc) { doc.buffers.emplace_back().byteLength = 1 << 20; ViewOf(doc, kNormal).buffer = 1; }, true },
-	{ "image in a buffer nothing filled", "buffers/[1]", [](Document & doc) { doc.buffers.emplace_back().byteLength = 1 << 20; doc.bufferViews[size_t(doc.images[0].bufferView)].buffer = 1; }, true },
+	{ "image in a buffer nothing filled", "buffers/[1]", [](Document & doc) { doc.buffers.emplace_back().byteLength = 1 << 20; doc.bufferViews[size_t(doc.images[1].bufferView)].buffer = 1; }, true },
 	{ "sparse indices in a buffer nothing filled", "buffers/[1]", [](Document & doc) { doc.buffers.emplace_back().byteLength = 1 << 20; doc.bufferViews[doc.accessors[kMorph].sparse.indices.bufferView].buffer = 1; }, true },
 	{ "sparse values in a buffer nothing filled", "buffers/[1]", [](Document & doc) { doc.buffers.emplace_back().byteLength = 1 << 20; doc.bufferViews[doc.accessors[kMorph].sparse.values.bufferView].buffer = 1; }, true },
 
 	// 4: forest
 	{ "node is its own child", "nodes/[0]", [](Document & doc) { doc.nodes[0].children = { 0 }; } },
 	{ "two parents", "nodes/[1]/children/[0]", [](Document & doc) { doc.nodes[0].children.push_back(2); } },
-	{ "one parent names a child twice", "nodes/[0]/children/[1]", [](Document & doc) { doc.nodes[0].children.push_back(1); } },
+	{ "one parent names a child twice", "nodes/[0]/children/[2]", [](Document & doc) { doc.nodes[0].children.push_back(3); } },
 	{ "cycle", "nodes/[0]", [](Document & doc) { doc.nodes[2].children = { 0 }; } },
 
 	// 5: counts
-	{ "attribute of another count", "meshes/[0]/primitives/[0]/attributes/NORMAL", [](Document & doc) { doc.accessors[kNormal].count = 3; } },
-	{ "custom attribute of another count", "meshes/[0]/primitives/[0]/attributes/_CUSTOM", [](Document & doc) { Dangle(doc, "_CUSTOM", AT::Scalar, 5); } },
-	{ "morph target of another count", "meshes/[0]/primitives/[0]/targets/[0]/POSITION", [](Document & doc) { doc.accessors[kMorph].count = 5; } },
-	{ "primitives of a mesh differ in morph targets", "meshes/[0]/primitives/[1]/targets", [](Document & doc) { doc.meshes[0].primitives[1].targets.clear(); } },
-	{ "mesh weights without a target each", "meshes/[0]/weights", [](Document & doc) { doc.meshes[0].weights = { 0, 0 }; } },
-	{ "node weights without a target each", "nodes/[0]/weights", [](Document & doc) { doc.nodes[0].weights = { 0, 0 }; } },
-	{ "fewer inverse bind matrices than joints", "skins/[0]/inverseBindMatrices", [](Document & doc) { doc.accessors[kMatrices].count = 1; } },
-	{ "more inverse bind matrices than joints", "skins/[0]/inverseBindMatrices", [](Document & doc) { doc.skins[0].joints = { 1 }; } },
-	{ "skin without joints", "skins/[0]/joints", [](Document & doc) { doc.skins[0].joints.clear(); } },
-	{ "fewer values than keys", "animations/[0]/channels/[0]", [](Document & doc) { doc.accessors[kMoves].count = 1; } },
-	{ "cubic output without tangents", "animations/[0]/channels/[0]", [](Document & doc) { doc.animations[0].samplers[0].interpolation = fx::gltf::Animation::Sampler::Type::CubicSpline; } },
-	{ "weights without one per target", "animations/[0]/channels/[1]", [](Document & doc) { for(auto & p : doc.meshes[0].primitives) { p.targets.push_back(p.targets[0]); } doc.meshes[0].weights = doc.nodes[0].weights = { 0, 0 }; } },
-	{ "weights of a mesh with no targets", "animations/[0]/channels/[1]", [](Document & doc) { for(auto & p : doc.meshes[0].primitives) { p.targets.clear(); } doc.meshes[0].weights.clear(); doc.nodes[0].weights.clear(); } },
-	{ "sampler without keys", "animations/[0]/samplers/[0]/input", [](Document & doc) { doc.accessors[kTimes].count = 0; } },
+	{ "attribute of another count", "meshes/[1]/primitives/[1]/attributes/NORMAL", [](Document & doc) { doc.accessors[kNormal].count = 3; } },
+	{ "custom attribute of another count", "meshes/[1]/primitives/[1]/attributes/_CUSTOM", [](Document & doc) { Dangle(doc, "_CUSTOM", AT::Scalar, 5); } },
+	{ "morph target of another count", "meshes/[1]/primitives/[1]/targets/[1]/POSITION", [](Document & doc) { doc.accessors[kMorph].count = 5; } },
+	{ "primitives of a mesh differ in morph targets", "meshes/[1]/primitives/[1]/targets", [](Document & doc) { doc.meshes[1].primitives[1].targets.clear(); } },
+	{ "mesh weights without a target each", "meshes/[1]/weights", [](Document & doc) { doc.meshes[1].weights = { 0 }; } },
+	{ "node weights without a target each", "nodes/[1]/weights", [](Document & doc) { doc.nodes[1].weights = { 0 }; } },
+	{ "fewer inverse bind matrices than joints", "skins/[1]/inverseBindMatrices", [](Document & doc) { doc.accessors[kMatrices].count = 1; } },
+	{ "fewer inverse bind matrices than one skin's joints", "skins/[1]/inverseBindMatrices", [](Document & doc) { doc.skins[1].joints = { 1, 2, 3 }; } },
+	{ "skin without joints", "skins/[1]/joints", [](Document & doc) { doc.skins[1].joints.clear(); } },
+	{ "fewer values than keys", "animations/[1]/channels/[0]", [](Document & doc) { doc.accessors[kMoves].count = 1; } },
+	{ "cubic output without tangents", "animations/[1]/channels/[0]", [](Document & doc) { doc.animations[1].samplers[0].interpolation = Cubic; } },
+	{ "cubic weights without tangents", "animations/[1]/channels/[1]", [](Document & doc) { doc.animations[1].samplers[1].interpolation = Cubic; } },
+	{ "cubic rotations without tangents", "animations/[1]/channels/[2]", [](Document & doc) { doc.accessors[kTurns].count = 2; } },
+	{ "cubic scales without tangents", "animations/[1]/channels/[0]", [](Document & doc) { doc.animations[1].channels[0].target.path = Path::Scale; doc.animations[1].samplers[0].interpolation = Cubic; } },
+	{ "weights without one per target", "animations/[1]/channels/[1]", [](Document & doc) { for(auto & p : doc.meshes[1].primitives) { p.targets.push_back(p.targets[1]); } doc.meshes[1].weights = doc.nodes[1].weights = { 0, 0, 0 }; } },
+	{ "weights of a mesh with no targets", "animations/[1]/channels/[1]", [](Document & doc) { for(auto & p : doc.meshes[1].primitives) { p.targets.clear(); } doc.meshes[1].weights.clear(); doc.nodes[1].weights.clear(); } },
+	{ "sampler without keys", "animations/[1]/samplers/[2]/input", [](Document & doc) { doc.accessors[kTimes].count = 0; } },
 
 	// 6: types
-	{ "indices are signed", "meshes/[0]/primitives/[0]/indices", [](Document & doc) { doc.accessors[kIndices].componentType = CT::Short; } },
-	{ "indices are float", "meshes/[0]/primitives/[0]/indices", [](Document & doc) { Prim(doc).indices = kTimes; } },
-	{ "indices are vectors", "meshes/[0]/primitives/[0]/indices", [](Document & doc) { doc.accessors[kIndices].type = AT::Vec2; doc.accessors[kIndices].count = 3; } },
-	{ "indices are spaced", "meshes/[0]/primitives/[0]/indices", [](Document & doc) { ViewOf(doc, kIndices).byteStride = 4; doc.accessors[kIndices].count = 3; } },
-	{ "inverse bind matrices are not MAT4", "skins/[0]/inverseBindMatrices", [](Document & doc) { doc.skins[0].inverseBindMatrices = kTurns; } },
-	{ "inverse bind matrices are not FLOAT", "skins/[0]/inverseBindMatrices", [](Document & doc) { doc.accessors[kMatrices].componentType = CT::UnsignedInt; } },
-	{ "animation input is not FLOAT", "animations/[0]/samplers/[0]/input", [](Document & doc) { doc.accessors[kTimes].componentType = CT::UnsignedInt; } },
-	{ "animation input is not SCALAR", "animations/[0]/samplers/[0]/input", [](Document & doc) { doc.animations[0].samplers[0].input = kMoves; } },
-	{ "translation is not VEC3", "animations/[0]/channels/[0]", [](Document & doc) { doc.animations[0].samplers[0].output = kMorphs; } },
-	{ "scale is not VEC3", "animations/[0]/channels/[0]", [](Document & doc) { doc.animations[0].channels[0].target.path = Path::Scale; doc.animations[0].samplers[0].output = kTurns; } },
-	{ "rotation is not VEC4", "animations/[0]/channels/[2]", [](Document & doc) { doc.animations[0].samplers[2].output = kMoves; } },
-	{ "weights are not SCALAR", "animations/[0]/channels/[1]", [](Document & doc) { doc.animations[0].samplers[1].output = kMoves; } },
-	{ "POSITION is not VEC3", "meshes/[0]/primitives/[0]/attributes/POSITION", [](Document & doc) { Dangle(doc, "POSITION", AT::Vec2, 4); } },
-	{ "POSITION has no min", "meshes/[0]/primitives/[0]/attributes/POSITION", [](Document & doc) { doc.accessors[kPosition].min.clear(); } },
-	{ "POSITION has a short max", "meshes/[0]/primitives/[0]/attributes/POSITION", [](Document & doc) { doc.accessors[kPosition].max.pop_back(); } },
-	{ "NORMAL is not VEC3", "meshes/[0]/primitives/[0]/attributes/NORMAL", [](Document & doc) { Dangle(doc, "NORMAL", AT::Vec4, 4); } },
-	{ "TANGENT is not VEC4", "meshes/[0]/primitives/[0]/attributes/TANGENT", [](Document & doc) { Dangle(doc, "TANGENT", AT::Vec3, 4); } },
-	{ "TEXCOORD is not VEC2", "meshes/[0]/primitives/[0]/attributes/TEXCOORD_0", [](Document & doc) { Dangle(doc, "TEXCOORD_0", AT::Vec3, 4); } },
-	{ "COLOR is neither VEC3 nor VEC4", "meshes/[0]/primitives/[0]/attributes/COLOR_0", [](Document & doc) { Dangle(doc, "COLOR_0", AT::Vec2, 4); } },
-	{ "JOINTS is not VEC4", "meshes/[0]/primitives/[0]/attributes/JOINTS_0", [](Document & doc) { doc.accessors[kJoints].type = AT::Vec2; } },
-	{ "JOINTS is signed", "meshes/[0]/primitives/[0]/attributes/JOINTS_0", [](Document & doc) { doc.accessors[kJoints].componentType = CT::Byte; } },
-	{ "JOINTS is FLOAT", "meshes/[0]/primitives/[0]/attributes/JOINTS_0", [](Document & doc) { Prim(doc).attributes["JOINTS_0"] = kWeights; } },
-	{ "WEIGHTS is not VEC4", "meshes/[0]/primitives/[0]/attributes/WEIGHTS_0", [](Document & doc) { Dangle(doc, "WEIGHTS_0", AT::Vec3, 4); } },
-	{ "morph TANGENT is not VEC3", "meshes/[0]/primitives/[0]/targets/[0]/TANGENT", [](Document & doc) { Prim(doc).targets[0]["TANGENT"] = kTangent; } },
+	{ "indices are signed", "meshes/[1]/primitives/[1]/indices", [](Document & doc) { doc.accessors[kIndices].componentType = CT::Short; } },
+	{ "indices are float", "meshes/[1]/primitives/[1]/indices", [](Document & doc) { Prim(doc).indices = kTimes; } },
+	{ "indices are vectors", "meshes/[1]/primitives/[1]/indices", [](Document & doc) { doc.accessors[kIndices].type = AT::Vec2; doc.accessors[kIndices].count = 3; } },
+	{ "indices are spaced", "meshes/[1]/primitives/[1]/indices", [](Document & doc) { ViewOf(doc, kIndices).byteStride = 4; doc.accessors[kIndices].count = 3; } },
+	{ "inverse bind matrices are not MAT4", "skins/[1]/inverseBindMatrices", [](Document & doc) { doc.skins[1].inverseBindMatrices = kTurns; } },
+	{ "inverse bind matrices are not FLOAT", "skins/[1]/inverseBindMatrices", [](Document & doc) { doc.accessors[kMatrices].componentType = CT::UnsignedInt; } },
+	{ "animation input is not FLOAT", "animations/[1]/samplers/[0]/input", [](Document & doc) { doc.accessors[kTimes].componentType = CT::UnsignedInt; } },
+	{ "animation input is not SCALAR", "animations/[1]/samplers/[0]/input", [](Document & doc) { doc.animations[1].samplers[0].input = kMoves; } },
+	{ "output of a sampler no channel names is a matrix", "animations/[1]/samplers/[3]/output", [](Document & doc)
+	{
+		auto & sampler = doc.animations[1].samplers.emplace_back();
+		sampler.input = kTimes;
+		sampler.output = int32_t(Zeros(doc, AT::Mat2, 2));
+	} },
+	{ "translation is not VEC3", "animations/[1]/channels/[0]", [](Document & doc) { Retype(doc, 0, AT::Scalar); } },
+	{ "scale is not VEC3", "animations/[1]/channels/[0]", [](Document & doc) { doc.animations[1].channels[0].target.path = Path::Scale; Retype(doc, 0, AT::Vec4); } },
+	{ "rotation is not VEC4", "animations/[1]/channels/[2]", [](Document & doc) { Retype(doc, 2, AT::Vec3); } },
+	{ "weights are not SCALAR", "animations/[1]/channels/[1]", [](Document & doc) { Retype(doc, 1, AT::Vec3); } },
+	{ "POSITION is not VEC3", "meshes/[1]/primitives/[1]/attributes/POSITION", [](Document & doc) { Dangle(doc, "POSITION", AT::Vec2, 4); } },
+	{ "POSITION has no min", "meshes/[1]/primitives/[1]/attributes/POSITION", [](Document & doc) { doc.accessors[kPosition].min.clear(); } },
+	{ "POSITION has a short max", "meshes/[1]/primitives/[1]/attributes/POSITION", [](Document & doc) { doc.accessors[kPosition].max.pop_back(); } },
+	{ "NORMAL is not VEC3", "meshes/[1]/primitives/[1]/attributes/NORMAL", [](Document & doc) { Dangle(doc, "NORMAL", AT::Vec4, 4); } },
+	{ "TANGENT is not VEC4", "meshes/[1]/primitives/[1]/attributes/TANGENT", [](Document & doc) { Dangle(doc, "TANGENT", AT::Vec3, 4); } },
+	{ "TEXCOORD is not VEC2", "meshes/[1]/primitives/[1]/attributes/TEXCOORD_0", [](Document & doc) { Dangle(doc, "TEXCOORD_0", AT::Vec3, 4); } },
+	{ "COLOR is neither VEC3 nor VEC4", "meshes/[1]/primitives/[1]/attributes/COLOR_0", [](Document & doc) { Dangle(doc, "COLOR_0", AT::Vec2, 4); } },
+	{ "JOINTS is not VEC4", "meshes/[1]/primitives/[1]/attributes/JOINTS_0", [](Document & doc) { doc.accessors[kJoints].type = AT::Vec2; } },
+	{ "JOINTS is signed", "meshes/[1]/primitives/[1]/attributes/JOINTS_0", [](Document & doc) { doc.accessors[kJoints].componentType = CT::Byte; } },
+	{ "JOINTS is FLOAT", "meshes/[1]/primitives/[1]/attributes/JOINTS_0", [](Document & doc) { Prim(doc).attributes["JOINTS_0"] = kWeights; } },
+	{ "second JOINTS is not VEC4", "meshes/[1]/primitives/[1]/attributes/JOINTS_1", [](Document & doc) { doc.accessors[kJoints1].type = AT::Vec2; } },
+	{ "second JOINTS is signed", "meshes/[1]/primitives/[1]/attributes/JOINTS_1", [](Document & doc) { doc.accessors[kJoints1].componentType = CT::Short; } },
+	{ "second WEIGHTS is not VEC4", "meshes/[1]/primitives/[1]/attributes/WEIGHTS_1", [](Document & doc) { Dangle(doc, "WEIGHTS_1", AT::Vec3, 4); } },
+	{ "WEIGHTS is not VEC4", "meshes/[1]/primitives/[1]/attributes/WEIGHTS_0", [](Document & doc) { Dangle(doc, "WEIGHTS_0", AT::Vec3, 4); } },
+	{ "morph TANGENT is not VEC3", "meshes/[1]/primitives/[1]/targets/[1]/TANGENT", [](Document & doc) { Prim(doc).targets[1]["TANGENT"] = kTangent; } },
 
 	// 7: content
-	{ "index past the vertices", "meshes/[0]/primitives/[0]/indices", [](Document & doc) { Write<uint16_t>(doc, kIndices, 5, 4); }, true },
-	{ "index with no vertices", "meshes/[0]/primitives/[0]/indices", [](Document & doc) { Prim(doc).attributes.clear(); Prim(doc).targets[0].clear(); }, true },
-	{ "joint past the skin", "meshes/[0]/primitives/[0]/attributes/JOINTS_0", [](Document & doc) { Write<uint8_t>(doc, kJoints, 15, 2); }, true },
-	{ "joint past the smaller of two skins", "meshes/[0]/primitives/[0]/attributes/JOINTS_0", [](Document & doc)
+	{ "index past the vertices", "meshes/[1]/primitives/[1]/indices", [](Document & doc) { Write<uint16_t>(doc, kIndices, 5, 0, 4); }, true },
+	{ "index with no vertices", "meshes/[1]/primitives/[1]/indices", [](Document & doc) { Prim(doc).attributes.clear(); for(auto & target : Prim(doc).targets) { target.clear(); } }, true },
+	{ "joint past the skin", "meshes/[1]/primitives/[1]/attributes/JOINTS_0", [](Document & doc) { Write<uint8_t>(doc, kJoints, 3, 3, 2); }, true },
+	{ "interleaved joint past the skin", "meshes/[1]/primitives/[1]/attributes/JOINTS_1", [](Document & doc) { Write<uint16_t>(doc, kJoints1, 3, 3, 256); }, true },
+	{ "substituted joint past the skin", "meshes/[1]/primitives/[1]/attributes/JOINTS_1", [](Document & doc) { Substitute(doc, kJoints1, 3, 2); }, true },
+	{ "joint past the smaller of two skins", "meshes/[1]/primitives/[1]/attributes/JOINTS_0", [](Document & doc)
 	{
 		doc.skins.emplace_back().joints = { 2 };
-		doc.nodes[2].mesh = 0;
-		doc.nodes[2].skin = 1;
+		doc.nodes[4].mesh = 1;
+		doc.nodes[4].skin = 2;
+	}, true },
+	{ "joint past the smaller skin, the first of two", "meshes/[1]/primitives/[1]/attributes/JOINTS_0", [](Document & doc)
+	{
+		doc.skins.emplace_back().joints = { 1, 2, 3 };
+		doc.nodes[4].mesh = 1;
+		doc.nodes[4].skin = 2;
+		Write<uint8_t>(doc, kJoints, 3, 3, 2);
 	}, true },
 	{ "sparse index past the accessor", "accessors/[8]/sparse/indices", [](Document & doc) { WriteSparseIndex(doc, 1, 4); }, true },
 	{ "sparse indices out of order", "accessors/[8]/sparse/indices", [](Document & doc) { WriteSparseIndex(doc, 0, 3); WriteSparseIndex(doc, 1, 1); }, true },
 	{ "sparse index twice", "accessors/[8]/sparse/indices", [](Document & doc) { WriteSparseIndex(doc, 0, 3); }, true },
-	{ "substituted index past the vertices", "meshes/[0]/primitives/[0]/indices", [](Document & doc)
+	{ "substituted index past the vertices", "meshes/[1]/primitives/[1]/indices", [](Document & doc) { Substitute(doc, kIndices, 0, 4); }, true },
+	{ "substituted index past the vertices of an accessor without a view", "meshes/[1]/primitives/[1]/indices", [](Document & doc)
 	{
-		Accessor & accessor = doc.accessors[kIndices];
-		MakeSparse(doc, accessor, { 0 });
-		auto const& view = doc.bufferViews[accessor.sparse.values.bufferView];
-		std::memset(doc.buffers[0].data.data() + view.byteOffset, 4, 1);
+		doc.accessors[kIndices].bufferView = -1;
+		Substitute(doc, kIndices, 0, 4);
 	}, true },
-	{ "index past the vertices under a substitute", "meshes/[0]/primitives/[0]/indices", [](Document & doc)
+	{ "index past the vertices under a substitute", "meshes/[1]/primitives/[1]/indices", [](Document & doc)
 	{
 		MakeSparse(doc, doc.accessors[kIndices], { 0 });
-		Write<uint16_t>(doc, kIndices, 0, 4);
+		Write<uint16_t>(doc, kIndices, 0, 0, 4);
 	}, true },
 };
 
@@ -485,16 +548,32 @@ TEST(GltfValidate, AllowedShapes)
 			doc.bufferViews[size_t(doc.accessors[kNormal].bufferView)].byteOffset = 0;
 		} },
 		{ "index view stride is the element", [](Document & doc) { ViewOf(doc, kIndices).byteStride = 2; } },
-		{ "channel without a node", [](Document & doc) { doc.animations[0].channels[1].target.node = -1; } },
+		{ "channel without a node", [](Document & doc) { doc.animations[1].channels[1].target.node = -1; } },
 		{ "cubic output", [](Document & doc)
 		{
-			doc.animations[0].samplers[0].interpolation = fx::gltf::Animation::Sampler::Type::CubicSpline;
-			doc.animations[0].samplers[0].output = int32_t(Add(doc, CT::Float, AT::Vec3, std::vector<float>(18)));
+			auto & samplers = doc.animations[1].samplers;
+			samplers[0].interpolation = samplers[1].interpolation = Cubic;
+			samplers[0].output = int32_t(Add(doc, CT::Float, AT::Vec3, std::vector<float>(18)));
+			samplers[1].output = int32_t(Add(doc, CT::Float, AT::Scalar, std::vector<float>(12)));
 		} },
 		{ "buffer nothing filled and nothing reads", [](Document & doc) { doc.buffers.emplace_back().byteLength = 64; } },
 		{ "joints past a skin no node pairs with the mesh", [](Document & doc) { doc.skins.emplace_back().joints = { 2 }; } },
-		{ "joints of a mesh no node skins", [](Document & doc) { doc.nodes[0].skin = -1; Write<uint8_t>(doc, kJoints, 0, 200); } },
+		{ "joints of a mesh no node skins", [](Document & doc) { doc.nodes[0].skin = doc.nodes[1].skin = -1; Write<uint8_t>(doc, kJoints, 0, 0, 200); } },
 		{ "unindexed primitive", [](Document & doc) { Prim(doc).indices = -1; } },
+		{ "indices of no view", [](Document & doc) { doc.accessors[kIndices].bufferView = -1; } },
+		{ "substituted indices of no view", [](Document & doc) { doc.accessors[kIndices].bufferView = -1; Substitute(doc, kIndices, 0, 3); } },
+		{ "primitive of no attributes", [](Document & doc)
+		{
+			Prim(doc).attributes.clear();
+			Prim(doc).targets = std::vector<fx::gltf::Attributes>(2);
+			Prim(doc).indices = -1;
+		} },
+		{ "more inverse bind matrices than joints", [](Document & doc)
+		{
+			fx::gltf::Skin & skin = doc.skins.emplace_back();
+			skin.joints = { 2 };
+			skin.inverseBindMatrices = kMatrices;
+		} },
 		{ "empty mesh, scene and animation", [](Document & doc) { doc.meshes.emplace_back(); doc.scenes.emplace_back(); doc.animations.emplace_back(); } },
 		{ "buffer longer than its length", [](Document & doc) { doc.buffers[0].data.resize(doc.buffers[0].data.size() + 3); } },
 		{ "primitive mode nothing draws", [](Document & doc) { Prim(doc).mode = fx::gltf::Primitive::Mode(200); } },
@@ -556,20 +635,21 @@ struct extension_row
 	fx::gltf::raw_extras & (*scope)(Document &);
 	int32_t size;
 	bool inExtras{false};
+	int32_t good{size - 1};
 };
 
-fx::gltf::raw_extras & MaterialScope(Document & doc) { return doc.materials[0].extensionsAndExtras; }
-fx::gltf::raw_extras & TextureScope(Document & doc) { return doc.textures[0].extensionsAndExtras; }
-fx::gltf::raw_extras & MeshScope(Document & doc) { return doc.meshes[0].extensionsAndExtras; }
-fx::gltf::raw_extras & PrimitiveScope(Document & doc) { return doc.meshes[0].primitives[1].extensionsAndExtras; }
-fx::gltf::raw_extras & NodeScope(Document & doc) { return doc.nodes[1].extensionsAndExtras; }
-fx::gltf::raw_extras & SceneScope(Document & doc) { return doc.scenes[0].extensionsAndExtras; }
-fx::gltf::raw_extras & AnimationScope(Document & doc) { return doc.animations[0].extensionsAndExtras; }
+fx::gltf::raw_extras & MaterialScope(Document & doc) { return doc.materials[1].extensionsAndExtras; }
+fx::gltf::raw_extras & TextureScope(Document & doc) { return doc.textures[1].extensionsAndExtras; }
+fx::gltf::raw_extras & MeshScope(Document & doc) { return doc.meshes[1].extensionsAndExtras; }
+fx::gltf::raw_extras & PrimitiveScope(Document & doc) { return doc.meshes[1].primitives[1].extensionsAndExtras; }
+fx::gltf::raw_extras & NodeScope(Document & doc) { return doc.nodes[4].extensionsAndExtras; }
+fx::gltf::raw_extras & SceneScope(Document & doc) { return doc.scenes[1].extensionsAndExtras; }
+fx::gltf::raw_extras & AnimationScope(Document & doc) { return doc.animations[1].extensionsAndExtras; }
 
-// Good() has one texture, image, material, mesh, skin of two joints, and three nodes. The document's
+// Good() has two textures, images, materials, meshes and skins of two joints, and five nodes. The document's
 // own extensions, unless a row replaces them, name two variants and one light of either kind.
 #define TEXTURE_ROW(extension, key) \
-	{ "materials/[0]/extensions/" extension "/" key "/index", true, "{\"" extension "\":{\"" key "\":{\"index\":%d}}}", MaterialScope, 1 }
+	{ "materials/[1]/extensions/" extension "/" key "/index", true, "{\"" extension "\":{\"" key "\":{\"index\":%d}}}", MaterialScope, 2 }
 
 extension_row const kExtensionRows[] = {
 	TEXTURE_ROW("KHR_materials_pbrSpecularGlossiness", "diffuseTexture"),
@@ -588,27 +668,27 @@ extension_row const kExtensionRows[] = {
 	TEXTURE_ROW("KHR_materials_volume", "thicknessTexture"),
 	TEXTURE_ROW("KHR_materials_diffuse_transmission", "diffuseTransmissionTexture"),
 	TEXTURE_ROW("KHR_materials_diffuse_transmission", "diffuseTransmissionColorTexture"),
-	{ "materials/[0]/extensions/KRE_materials_lobes/sheen/colorTexture/index", true,
-		R"({"KRE_materials_lobes":{"sheen":{"colorTexture":{"index":%d}}}})", MaterialScope, 1 },
-	{ "materials/[0]/extensions/KRE_materials_lobes/sheen/roughnessTexture/index", true,
-		R"({"KRE_materials_lobes":{"sheen":{"roughnessTexture":{"index":%d}}}})", MaterialScope, 1 },
-	{ "textures/[0]/extensions/KRE_texture_dds/source", true, R"({"KRE_texture_dds":{"source":%d}})", TextureScope, 1 },
-	{ "textures/[0]/extensions/KRE_texture_dds/source", true, R"({"MSFT_texture_dds":{"source":%d}})", TextureScope, 1 },
-	{ "meshes/[0]/extensions/MSFT_lod/ids/[1]", false, R"({"MSFT_lod":{"ids":[0,%d]}})", MeshScope, 1 },
-	{ "meshes/[0]/extras/Lifaundi_JointsUsed/[0]/skin", true, R"({"Lifaundi_JointsUsed":[{"skin":%d,"joints":[0]}]})", MeshScope, 1, true },
-	{ "meshes/[0]/extras/Lifaundi_JointsUsed/[0]/joints/[1]", false, R"({"Lifaundi_JointsUsed":[{"skin":0,"joints":[0,%d]}]})", MeshScope, 2, true },
-	{ "meshes/[0]/primitives/[1]/extensions/KHR_materials_variants/mappings/[0]/material", true,
-		R"({"KHR_materials_variants":{"mappings":[{"material":%d,"variants":[0]}]}})", PrimitiveScope, 1 },
-	{ "meshes/[0]/primitives/[1]/extensions/KHR_materials_variants/mappings/[0]/variants/[1]", false,
+	{ "materials/[1]/extensions/KRE_materials_lobes/sheen/colorTexture/index", true,
+		R"({"KRE_materials_lobes":{"sheen":{"colorTexture":{"index":%d}}}})", MaterialScope, 2 },
+	{ "materials/[1]/extensions/KRE_materials_lobes/sheen/roughnessTexture/index", true,
+		R"({"KRE_materials_lobes":{"sheen":{"roughnessTexture":{"index":%d}}}})", MaterialScope, 2 },
+	{ "textures/[1]/extensions/KRE_texture_dds/source", true, R"({"KRE_texture_dds":{"source":%d}})", TextureScope, 2 },
+	{ "textures/[1]/extensions/KRE_texture_dds/source", true, R"({"MSFT_texture_dds":{"source":%d}})", TextureScope, 2 },
+	{ "meshes/[1]/extensions/MSFT_lod/ids/[1]", false, R"({"MSFT_lod":{"ids":[0,%d]}})", MeshScope, 2 },
+	{ "meshes/[1]/extras/Lifaundi_JointsUsed/[0]/skin", true, R"({"Lifaundi_JointsUsed":[{"skin":%d,"joints":[0]}]})", MeshScope, 2, true },
+	{ "meshes/[1]/extras/Lifaundi_JointsUsed/[0]/joints/[1]", false, R"({"Lifaundi_JointsUsed":[{"skin":0,"joints":[0,%d]}]})", MeshScope, 2, true },
+	{ "meshes/[1]/primitives/[1]/extensions/KHR_materials_variants/mappings/[0]/material", true,
+		R"({"KHR_materials_variants":{"mappings":[{"material":%d,"variants":[0]}]}})", PrimitiveScope, 2 },
+	{ "meshes/[1]/primitives/[1]/extensions/KHR_materials_variants/mappings/[0]/variants/[1]", false,
 		R"({"KHR_materials_variants":{"mappings":[{"material":0,"variants":[0,%d]}]}})", PrimitiveScope, 2 },
-	{ "nodes/[1]/extensions/KHR_lights_punctual/light", true, R"({"KHR_lights_punctual":{"light":%d}})", NodeScope, 1 },
-	{ "nodes/[1]/extensions/MSFT_lod/ids/[0]", false, R"({"MSFT_lod":{"ids":[%d]}})", NodeScope, 3 },
-	{ "nodes/[1]/extensions/EXT_mesh_gpu_instancing/attributes/SCALE", false, R"({"EXT_mesh_gpu_instancing":{"attributes":{"SCALE":%d}}})", NodeScope, 14 },
-	{ "scenes/[0]/extensions/EXT_lights_image_based/light", true, R"({"EXT_lights_image_based":{"light":%d}})", SceneScope, 1 },
-	{ "animations/[0]/extensions/KRE_root_motion/residual/input", true, R"({"KRE_root_motion":{"residual":{"input":%d}}})", AnimationScope, 14 },
-	{ "animations/[0]/extensions/KRE_root_motion/residual/output", true, R"({"KRE_root_motion":{"residual":{"output":%d}}})", AnimationScope, 14 },
-	{ "animations/[0]/extensions/KRE_root_motion/residual/target_node", true, R"({"KRE_root_motion":{"residual":{"target_node":%d}}})", AnimationScope, 3 },
-	{ "animations/[0]/extensions/KRE_root_motion/attach_node", true, R"({"KRE_root_motion":{"attach_node":%d}})", AnimationScope, 3 },
+	{ "nodes/[4]/extensions/KHR_lights_punctual/light", true, R"({"KHR_lights_punctual":{"light":%d}})", NodeScope, 1 },
+	{ "nodes/[4]/extensions/MSFT_lod/ids/[0]", false, R"({"MSFT_lod":{"ids":[%d]}})", NodeScope, 5 },
+	{ "nodes/[4]/extensions/EXT_mesh_gpu_instancing/attributes/SCALE", false, R"({"EXT_mesh_gpu_instancing":{"attributes":{"SCALE":%d}}})", NodeScope, 16 },
+	{ "scenes/[1]/extensions/EXT_lights_image_based/light", true, R"({"EXT_lights_image_based":{"light":%d}})", SceneScope, 1 },
+	{ "animations/[1]/extensions/KRE_root_motion/residual/input", false, R"({"KRE_root_motion":{"residual":{"input":%d,"output":6}}})", AnimationScope, 16, false, kTimes },
+	{ "animations/[1]/extensions/KRE_root_motion/residual/output", false, R"({"KRE_root_motion":{"residual":{"input":5,"output":%d}}})", AnimationScope, 16, false, kMoves },
+	{ "animations/[1]/extensions/KRE_root_motion/residual/target_node", true, R"({"KRE_root_motion":{"residual":{"target_node":%d}}})", AnimationScope, 5 },
+	{ "animations/[1]/extensions/KRE_root_motion/attach_node", true, R"({"KRE_root_motion":{"attach_node":%d}})", AnimationScope, 5 },
 };
 #undef TEXTURE_ROW
 
@@ -617,7 +697,7 @@ TEST(GltfValidate, EveryIndexUnpackDecodesIsInRangeOrItsSentinel)
 	for (extension_row const& row : kExtensionRows)
 	{
 		SCOPED_TRACE(row.json);
-		for (int32_t const value : { row.size - 1, -1, row.size, -2, INT32_MAX, INT32_MIN })
+		for (int32_t const value : { row.good, -1, row.size, -2, INT32_MAX, INT32_MIN })
 		{
 			Document doc = Good();
 			doc.extensionsAndExtras.extensions = SchemaRaw::Raw("%s",
@@ -630,10 +710,41 @@ TEST(GltfValidate, EveryIndexUnpackDecodesIsInRangeOrItsSentinel)
 
 			load_record record;
 			fx::ExtensionsAndExtras ee;
-			bool const good = value == row.size - 1 || (value == -1 && row.optional);
+			bool const good = value == row.good || (value == -1 && row.optional);
 			EXPECT_EQ(ee.Unpack(doc, record), good) << value << "\n" << FormatLoadRecord(record);
 			EXPECT_EQ(Reports(record, row.path), !good) << value << "\n" << FormatLoadRecord(record);
 		}
+	}
+}
+
+TEST(GltfValidate, ARootMotionResidualIsTimesAndAsManyKeys)
+{
+	std::string const at = "animations/[1]/extensions/KRE_root_motion/residual/";
+	struct { uint32_t input, output; char const* refused; } const rows[] = {
+		{ kTimes, kMoves, nullptr },
+		{ kTimes, kRotations, nullptr },
+		{ kMoves, kMoves, "input" },
+		{ kShorts, kMoves, "input" },
+		{ kWhole, kMoves, "input" },
+		{ kTimes, kTimes, "output" },
+		{ kTimes, kMatrices, "output" },
+		{ kTimes, kShorts, "output" },
+		{ kTimes, kNormal, "output" },
+	};
+	for (auto const& row : rows)
+	{
+		SCOPED_TRACE(std::to_string(row.input) + " " + std::to_string(row.output));
+		Document doc = Good();
+		Add(doc, CT::Float, AT::Vec4, std::vector<float>(8));
+		Add(doc, CT::Short, AT::Vec3, std::vector<int16_t>(6));
+		Add(doc, CT::UnsignedInt, AT::Scalar, std::vector<uint32_t>(2));
+		doc.animations[1].extensionsAndExtras.extensions =
+			SchemaRaw::Raw(R"({"KRE_root_motion":{"residual":{"input":%u,"output":%u}}})", row.input, row.output);
+		load_record record;
+		fx::ExtensionsAndExtras ee;
+		EXPECT_EQ(ee.Unpack(doc, record), row.refused == nullptr) << FormatLoadRecord(record);
+		EXPECT_EQ(record.validation.size(), row.refused ? 1u : 0u) << FormatLoadRecord(record);
+		EXPECT_TRUE(!row.refused || Reports(record, at + row.refused)) << FormatLoadRecord(record);
 	}
 }
 
@@ -733,6 +844,12 @@ TEST_F(GltfLoad, EveryLoaderReturnsASafeDocumentOrNone)
 		auto const text = WriteTriangle(TriangleBytes(last));
 		auto const packed = Glb(Chunk(detail::GLBChunkJSON, TriangleText("")) + Chunk(detail::GLBChunkBIN, TriangleBytes(last)));
 		auto const glb = Write("tri.glb", packed);
+		std::istringstream good(Glb(Chunk(detail::GLBChunkJSON, TriangleText("")) + Chunk(detail::GLBChunkBIN, TriangleBytes(2))));
+		auto triangle = LoadFromBinary(good, dir.string(), record);
+		ASSERT_TRUE(triangle) << FormatLoadRecord(record);
+		triangle->buffers[0].data[40] = std::byte(last);
+		std::ostringstream cbor;
+		ASSERT_FALSE(fx::gltf::Save(*triangle, cbor, "", true, true));
 		// A .glb whose buffer is beside it, not in it.
 		auto const beside = Write("beside.glb", Glb(Chunk(detail::GLBChunkJSON, TriangleText(kExternal))));
 		std::function<std::optional<Document>(load_record &)> const loaders[] = {
@@ -743,6 +860,7 @@ TEST_F(GltfLoad, EveryLoaderReturnsASafeDocumentOrNone)
 			[&](load_record & r) { std::istringstream in(TriangleText(kExternal)); return LoadFromText(in, dir.string(), r); },
 			[&](load_record & r) { return LoadFromBinary(glb, r); },
 			[&](load_record & r) { return LoadFromBinary(beside, r); },
+			[&](load_record & r) { std::istringstream in(cbor.str()); return LoadFromBinary(in, dir.string(), r); },
 			[&](load_record & r) { std::istringstream in(packed); return LoadFromBinary(in, dir.string(), r); },
 			[&](load_record & r)
 			{

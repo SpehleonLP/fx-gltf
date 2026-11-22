@@ -735,6 +735,7 @@ namespace gltf
 	[[nodiscard]] std::optional<Document> LoadFromBinary(std::vector<std::byte>&& binary, std::string const& documentFilePath, load_record & record, bool skip_buffers = false, ReadQuotas const& readQuotas = {});
 
 	// Fills a document loaded with its buffers skipped; only then is it one a load would have returned.
+	// A failure leaves it part filled.
 	[[nodiscard]] bool LoadExternalBuffers(Document & document, std::string const& documentFilePath, load_record & record, ReadQuotas const& readQuotas = {});
 
 	[[nodiscard]] std::optional<JsonError> Save(Document const & document, std::ostream & output, const std::string &documentRootPath, bool useBinaryFormat, bool useCbor = false);
