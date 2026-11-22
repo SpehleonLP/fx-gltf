@@ -83,7 +83,7 @@ uint32_t Add(Document & doc, CT component, AT type, std::vector<T> const& values
 	return uint32_t(doc.accessors.size()) - 1;
 }
 
-// Where Good() keeps what the rows below break. It has two of everything, and the rows break the second.
+// Where Good() keeps what the rows below break. It has two of everything, and the rows break the second, or the first by name.
 enum : uint32_t
 {
 	kPosition, kJoints, kWeights, kIndices, kMatrices, kTimes, kMoves, kMorphs, kMorph, kNormal, kTangent, kTexCoord, kColor, kTurns, kJoints1, kWeights1,
@@ -276,6 +276,33 @@ index_row const kIndexRows[] = {
 	INDEX_ROW("animations/[1]/samplers/[2]/output", Required, animations[1].samplers[2].output, accessors),
 	INDEX_ROW("animations/[1]/channels/[2]/sampler", Required, animations[1].channels[2].sampler, animations[1].samplers),
 	INDEX_ROW("animations/[1]/channels/[2]/target/node", Optional, animations[1].channels[2].target.node, nodes),
+	// the first of each
+	INDEX_ROW("accessors/[0]/bufferView", Optional, accessors[kPosition].bufferView, bufferViews),
+	INDEX_ROW("bufferViews/[0]/buffer", Required, bufferViews[0].buffer, buffers),
+	INDEX_ROW("images/[0]/bufferView", Optional, images[0].bufferView, bufferViews),
+	INDEX_ROW("textures/[0]/sampler", Optional, textures[0].sampler, samplers),
+	INDEX_ROW("textures/[0]/source", Optional, textures[0].source, images),
+	INDEX_ROW("materials/[0]/normalTexture/index", Optional, materials[0].normalTexture.index, textures),
+	INDEX_ROW("materials/[0]/occlusionTexture/index", Optional, materials[0].occlusionTexture.index, textures),
+	INDEX_ROW("materials/[0]/emissiveTexture/index", Optional, materials[0].emissiveTexture.index, textures),
+	INDEX_ROW("materials/[0]/pbrMetallicRoughness/baseColorTexture/index", Optional, materials[0].pbrMetallicRoughness.baseColorTexture.index, textures),
+	INDEX_ROW("materials/[0]/pbrMetallicRoughness/metallicRoughnessTexture/index", Optional, materials[0].pbrMetallicRoughness.metallicRoughnessTexture.index, textures),
+	INDEX_ROW("meshes/[0]/primitives/[0]/material", Optional, meshes[0].primitives[0].material, materials),
+	INDEX_ROW("meshes/[0]/primitives/[0]/indices", Optional, meshes[0].primitives[0].indices, accessors),
+	INDEX_ROW("meshes/[0]/primitives/[0]/attributes/POSITION", Unsigned, meshes[0].primitives[0].attributes["POSITION"], accessors),
+	INDEX_ROW("meshes/[0]/primitives/[0]/targets/[0]/POSITION", Unsigned, meshes[0].primitives[0].targets[0]["POSITION"], accessors),
+	INDEX_ROW("nodes/[0]/camera", Optional, nodes[0].camera, cameras),
+	INDEX_ROW("nodes/[0]/mesh", Optional, nodes[0].mesh, meshes),
+	INDEX_ROW("nodes/[0]/skin", Optional, nodes[0].skin, skins),
+	INDEX_ROW("nodes/[0]/children/[0]", Required, nodes[0].children[0], nodes),
+	INDEX_ROW("scenes/[0]/nodes/[0]", Unsigned, scenes[0].nodes[0], nodes),
+	INDEX_ROW("skins/[0]/inverseBindMatrices", Optional, skins[0].inverseBindMatrices, accessors),
+	INDEX_ROW("skins/[0]/skeleton", Optional, skins[0].skeleton, nodes),
+	INDEX_ROW("skins/[0]/joints/[0]", Unsigned, skins[0].joints[0], nodes),
+	INDEX_ROW("animations/[0]/samplers/[0]/input", Required, animations[0].samplers[0].input, accessors),
+	INDEX_ROW("animations/[0]/samplers/[0]/output", Required, animations[0].samplers[0].output, accessors),
+	INDEX_ROW("animations/[0]/channels/[0]/sampler", Required, animations[0].channels[0].sampler, animations[0].samplers),
+	INDEX_ROW("animations/[0]/channels/[0]/target/node", Optional, animations[0].channels[0].target.node, nodes),
 };
 #undef INDEX_ROW
 
@@ -366,6 +393,8 @@ break_row const kBreaks[] = {
 	{ "view past its buffer", "bufferViews/[17]", [](Document & doc) { doc.bufferViews[17].byteLength = doc.buffers[0].byteLength + 1; } },
 	{ "view offset past its buffer", "bufferViews/[17]", [](Document & doc) { doc.bufferViews[17].byteOffset = doc.buffers[0].byteLength; } },
 	{ "view extent wraps 32 bits", "bufferViews/[17]", [](Document & doc) { doc.bufferViews[17].byteOffset = UINT32_MAX - 3; doc.bufferViews[17].byteLength = 48; } },
+	{ "first view past its buffer", "bufferViews/[0]", [](Document & doc) { doc.bufferViews[0].byteLength = doc.buffers[0].byteLength + 1; } },
+	{ "first accessor one past its view", "accessors/[0]", [](Document & doc) { doc.accessors[kPosition].byteOffset = 1; } },
 	{ "accessor one past its view", "accessors/[13]", [](Document & doc) { doc.accessors[kTurns].byteOffset = 1; } },
 	{ "accessor count past its view", "accessors/[5]", [](Document & doc) { doc.accessors[kTimes].count = 3; } },
 	{ "accessor offset wraps 32 bits", "accessors/[13]", [](Document & doc) { doc.accessors[kTurns].byteOffset = UINT32_MAX - 15; } },
@@ -398,16 +427,20 @@ break_row const kBreaks[] = {
 	{ "two parents", "nodes/[1]/children/[0]", [](Document & doc) { doc.nodes[0].children.push_back(2); } },
 	{ "one parent names a child twice", "nodes/[0]/children/[2]", [](Document & doc) { doc.nodes[0].children.push_back(3); } },
 	{ "cycle", "nodes/[0]", [](Document & doc) { doc.nodes[2].children = { 0 }; } },
+	{ "cycle away from the first node", "nodes/[3]", [](Document & doc) { doc.nodes[0].children = { 1 }; doc.nodes[3].children = { 4 }; doc.nodes[4].children = { 3 }; } },
 
 	// 5: counts
 	{ "attribute of another count", "meshes/[1]/primitives/[1]/attributes/NORMAL", [](Document & doc) { doc.accessors[kNormal].count = 3; } },
 	{ "custom attribute of another count", "meshes/[1]/primitives/[1]/attributes/_CUSTOM", [](Document & doc) { Dangle(doc, "_CUSTOM", AT::Scalar, 5); } },
 	{ "morph target of another count", "meshes/[1]/primitives/[1]/targets/[1]/POSITION", [](Document & doc) { doc.accessors[kMorph].count = 5; } },
+	{ "first morph target of another count", "meshes/[1]/primitives/[1]/targets/[0]/POSITION", [](Document & doc) { Prim(doc).targets[0]["POSITION"] = Zeros(doc, AT::Vec3, 5); } },
 	{ "primitives of a mesh differ in morph targets", "meshes/[1]/primitives/[1]/targets", [](Document & doc) { doc.meshes[1].primitives[1].targets.clear(); } },
 	{ "mesh weights without a target each", "meshes/[1]/weights", [](Document & doc) { doc.meshes[1].weights = { 0 }; } },
 	{ "node weights without a target each", "nodes/[1]/weights", [](Document & doc) { doc.nodes[1].weights = { 0 }; } },
 	{ "fewer inverse bind matrices than joints", "skins/[1]/inverseBindMatrices", [](Document & doc) { doc.accessors[kMatrices].count = 1; } },
 	{ "fewer inverse bind matrices than one skin's joints", "skins/[1]/inverseBindMatrices", [](Document & doc) { doc.skins[1].joints = { 1, 2, 3 }; } },
+	{ "fewer inverse bind matrices than the first skin's joints", "skins/[0]/inverseBindMatrices", [](Document & doc) { doc.skins[0].joints = { 1, 2, 3 }; } },
+	{ "first skin without joints", "skins/[0]/joints", [](Document & doc) { doc.skins[0].joints.clear(); } },
 	{ "skin without joints", "skins/[1]/joints", [](Document & doc) { doc.skins[1].joints.clear(); } },
 	{ "fewer values than keys", "animations/[1]/channels/[0]", [](Document & doc) { doc.accessors[kMoves].count = 1; } },
 	{ "cubic output without tangents", "animations/[1]/channels/[0]", [](Document & doc) { doc.animations[1].samplers[0].interpolation = Cubic; } },
@@ -451,12 +484,15 @@ break_row const kBreaks[] = {
 	{ "second JOINTS is signed", "meshes/[1]/primitives/[1]/attributes/JOINTS_1", [](Document & doc) { doc.accessors[kJoints1].componentType = CT::Short; } },
 	{ "second WEIGHTS is not VEC4", "meshes/[1]/primitives/[1]/attributes/WEIGHTS_1", [](Document & doc) { Dangle(doc, "WEIGHTS_1", AT::Vec3, 4); } },
 	{ "WEIGHTS is not VEC4", "meshes/[1]/primitives/[1]/attributes/WEIGHTS_0", [](Document & doc) { Dangle(doc, "WEIGHTS_0", AT::Vec3, 4); } },
+	{ "morph JOINTS is signed", "meshes/[1]/primitives/[1]/targets/[1]/JOINTS_0", [](Document & doc) { Prim(doc).targets[1]["JOINTS_0"] = kJoints; doc.accessors[kJoints].componentType = CT::Byte; } },
 	{ "morph TANGENT is not VEC3", "meshes/[1]/primitives/[1]/targets/[1]/TANGENT", [](Document & doc) { Prim(doc).targets[1]["TANGENT"] = kTangent; } },
 
 	// 7: content
 	{ "index past the vertices", "meshes/[1]/primitives/[1]/indices", [](Document & doc) { Write<uint16_t>(doc, kIndices, 5, 0, 4); }, true },
+	{ "index past the first primitive's vertices", "meshes/[0]/primitives/[0]/indices", [](Document & doc) { Write<uint16_t>(doc, kIndices, 5, 0, 4); }, true },
 	{ "index with no vertices", "meshes/[1]/primitives/[1]/indices", [](Document & doc) { Prim(doc).attributes.clear(); for(auto & target : Prim(doc).targets) { target.clear(); } }, true },
 	{ "joint past the skin", "meshes/[1]/primitives/[1]/attributes/JOINTS_0", [](Document & doc) { Write<uint8_t>(doc, kJoints, 3, 3, 2); }, true },
+	{ "first primitive's joint past the skin", "meshes/[0]/primitives/[0]/attributes/JOINTS_0", [](Document & doc) { Write<uint8_t>(doc, kJoints, 3, 3, 2); }, true },
 	{ "interleaved joint past the skin", "meshes/[1]/primitives/[1]/attributes/JOINTS_1", [](Document & doc) { Write<uint16_t>(doc, kJoints1, 3, 3, 256); }, true },
 	{ "substituted joint past the skin", "meshes/[1]/primitives/[1]/attributes/JOINTS_1", [](Document & doc) { Substitute(doc, kJoints1, 3, 2); }, true },
 	{ "joint past the smaller of two skins", "meshes/[1]/primitives/[1]/attributes/JOINTS_0", [](Document & doc)
