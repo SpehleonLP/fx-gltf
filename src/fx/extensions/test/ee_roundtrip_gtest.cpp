@@ -13,11 +13,13 @@ static std::string FixturePath(const char* name)
     return std::string(GLTF_EXTENSION_FIXTURES_ROOT) + "/" + name;
 }
 
-// Shared helpers — used by EVERY later test. LoadFromText/LoadFromBinary return
-// tl::expected<Document, JsonError>, so unwrap with .value() (throws on error).
+// Shared helpers — used by EVERY later test.
 static fx::gltf::Document LoadFixture(const char* name)
 {
-    return fx::gltf::LoadFromText(FixturePath(name)).value();
+    load_record record;
+    auto doc = fx::gltf::LoadFromText(FixturePath(name), record);
+    EXPECT_TRUE(doc.has_value()) << FormatLoadRecord(record);
+    return doc ? std::move(*doc) : fx::gltf::Document();
 }
 
 // True serialize round-trip through text, entirely in memory (ostream Save +
@@ -28,7 +30,10 @@ static fx::gltf::Document SaveReloadText(fx::gltf::Document const& doc)
     auto err = fx::gltf::Save(doc, out, /*documentRootPath*/ "", /*useBinaryFormat*/ false);
     EXPECT_FALSE(err.has_value()) << "Save failed";
     std::istringstream in(out.str());
-    return fx::gltf::LoadFromText(in, /*documentRootPath*/ "").value();
+    load_record record;
+    auto reloaded = fx::gltf::LoadFromText(in, /*documentRootPath*/ "", record);
+    EXPECT_TRUE(reloaded.has_value()) << FormatLoadRecord(record);
+    return reloaded ? std::move(*reloaded) : fx::gltf::Document();
 }
 
 TEST(EeRoundTrip, MinimalFixtureLoads)
@@ -430,12 +435,13 @@ TEST(EeRoundTrip, InHouseExtensionWireNamesRoundTrip)
 	fx::gltf::Document doc;
 	doc.animations.resize(1);
 	doc.textures.resize(1);
-	doc.nodes.resize(1);
+	doc.images.resize(1);
+	doc.nodes.resize(4);
 
 	fx::ExtensionsAndExtras ee;
 	ee.animations.resize(1);
 	ee.textures.resize(1);
-	ee.nodes.resize(1);
+	ee.nodes.resize(4);
 
 	// KRE_root_motion
 	ee.animations[0].extensions.rootMotion.attach_node      = 3;
@@ -481,7 +487,7 @@ TEST(EeRoundTrip, InHouseExtensionWireNamesRoundTrip)
 	EXPECT_EQ(ee2.textures[0].extensions.dds.swizzle->b, Rhi::ComponentSwizzle::B);
 	EXPECT_EQ(ee2.textures[0].extensions.dds.swizzle->a, Rhi::ComponentSwizzle::A);
 
-	ASSERT_EQ(ee2.nodes.size(), 1u);
+	ASSERT_EQ(ee2.nodes.size(), 4u);
 	ASSERT_EQ(ee2.nodes[0].extensions.rintintin.metrics.size(), 1u);
 	EXPECT_FLOAT_EQ(ee2.nodes[0].extensions.rintintin.metrics[0].volume, 42.5f);
 }

@@ -1,11 +1,10 @@
 #include "extensionsandextras.h"
 #include "fx/gltf_tables.h"
+#include "fx/gltf_validate_report.h"
 #include "Schema/schema_json.h"
 #include "Support/load_record.h"
 #include <yyjson/src/yyjson.h>
 #include <algorithm>
-#include <cstdio>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -522,6 +521,151 @@ bool EachArray(Doc & doc, EE & ee, F const& each)
 	return ok;
 }
 
+// Every index the typed structs name, held against the document they were read from: what Validate is
+// to the document's own.
+bool ValidateIndices(fx::gltf::Document const& doc, fx::ExtensionsAndExtras const& ee, load_record & record)
+{
+	using fx::gltf::document_path;
+	fx::gltf::validation_report report(record);
+	Extensions::Document const& held = ee.document.extensions;
+
+	for(size_t i = 0; i < ee.materials.size(); ++i)
+	{
+		document_path const material{ nullptr, "materials", i };
+		document_path const at{ &material, "extensions" };
+		Extensions::Material const& it = ee.materials[i].extensions;
+		auto const texture = [&](char const* extension, char const* key, int32_t index)
+		{
+			document_path const scope{ &at, extension };
+			document_path const info{ &scope, key };
+			report.Optional({ &info, "index" }, index, doc.textures.size(), "textures");
+		};
+		texture("KHR_materials_pbrSpecularGlossiness", "diffuseTexture", it.pbrSpecularGlossiness.diffuseTexture.index);
+		texture("KHR_materials_pbrSpecularGlossiness", "specularGlossinessTexture", it.pbrSpecularGlossiness.specularGlossinessTexture.index);
+		texture("KHR_materials_clearcoat", "clearcoatTexture", it.clearcoat.clearcoatTexture.index);
+		texture("KHR_materials_clearcoat", "clearcoatRoughnessTexture", it.clearcoat.clearcoatRoughnessTexture.index);
+		texture("KHR_materials_clearcoat", "clearcoatNormalTexture", it.clearcoat.clearcoatNormalTexture.index);
+		texture("KHR_materials_sheen", "sheenColorTexture", it.sheen.sheenColorTexture.index);
+		texture("KHR_materials_sheen", "sheenRoughnessTexture", it.sheen.sheenRoughnessTexture.index);
+		texture("KHR_materials_specular", "specularTexture", it.specular.texture.index);
+		texture("KHR_materials_specular", "specularColorTexture", it.specular.colorTexture.index);
+		texture("KHR_materials_anisotropy", "anisotropyTexture", it.anisotropy.anisotropyTexture.index);
+		texture("KHR_materials_iridescence", "iridescenceTexture", it.iridescence.iridescenceTexture.index);
+		texture("KHR_materials_iridescence", "iridescenceThicknessTexture", it.iridescence.iridescenceThicknessTexture.index);
+		texture("KHR_materials_transmission", "transmissionTexture", it.transmission.transmissionTexture.index);
+		texture("KHR_materials_volume", "thicknessTexture", it.volume.thicknessTexture.index);
+		texture("KHR_materials_diffuse_transmission", "diffuseTransmissionTexture", it.diffuseTransmission.diffuseTransmissionTexture.index);
+		texture("KHR_materials_diffuse_transmission", "diffuseTransmissionColorTexture", it.diffuseTransmission.diffuseTransmissionColorTexture.index);
+		document_path const lobes{ &at, "KRE_materials_lobes" };
+		document_path const sheen{ &lobes, "sheen" };
+		document_path const color{ &sheen, "colorTexture" };
+		document_path const roughness{ &sheen, "roughnessTexture" };
+		report.Optional({ &color, "index" }, it.lobes.sheen.legacyColorTexture.index, doc.textures.size(), "textures");
+		report.Optional({ &roughness, "index" }, it.lobes.sheen.legacyRoughnessTexture.index, doc.textures.size(), "textures");
+	}
+
+	for(size_t i = 0; i < ee.textures.size(); ++i)
+	{
+		document_path const texture{ nullptr, "textures", i };
+		document_path const at{ &texture, "extensions" };
+		// Either extension's, which the read has made one.
+		document_path const dds{ &at, "KRE_texture_dds" };
+		report.Optional({ &dds, "source" }, ee.textures[i].extensions.dds.source, doc.images.size(), "images");
+	}
+
+	for(size_t i = 0; i < ee.meshes.size(); ++i)
+	{
+		document_path const mesh{ nullptr, "meshes", i };
+		document_path const extensions{ &mesh, "extensions" };
+		document_path const lod{ &extensions, "MSFT_lod" };
+		auto const& ids = ee.meshes[i].extensions.msftLodIds;
+		for(size_t k = 0; k < ids.size(); ++k)
+		{
+			report.Required({ &lod, "ids", k }, ids[k], doc.meshes.size(), "meshes");
+		}
+		document_path const extras{ &mesh, "extras" };
+		auto const& used = ee.meshes[i].extras.Lifaundi_JointsUsed;
+		for(size_t k = 0; k < used.size(); ++k)
+		{
+			document_path const at{ &extras, "Lifaundi_JointsUsed", k };
+			report.Optional({ &at, "skin" }, used[k].skin, doc.skins.size(), "skins");
+			if(used[k].skin < 0 || size_t(used[k].skin) >= doc.skins.size())
+			{
+				continue;
+			}
+			size_t const joints = doc.skins[size_t(used[k].skin)].joints.size();
+			for(size_t j = 0; j < used[k].joints.size(); ++j)
+			{
+				report.Required({ &at, "joints", j }, used[k].joints[j], joints, "joints in that skin");
+			}
+		}
+	}
+
+	size_t counter = 0;
+	for(size_t i = 0; i < doc.meshes.size() && !ee.primitives.empty(); ++i)
+	{
+		document_path const mesh{ nullptr, "meshes", i };
+		for(size_t k = 0; k < doc.meshes[i].primitives.size(); ++k, ++counter)
+		{
+			document_path const primitive{ &mesh, "primitives", k };
+			document_path const extensions{ &primitive, "extensions" };
+			document_path const variants{ &extensions, "KHR_materials_variants" };
+			auto const& mappings = ee.primitives[counter].extensions.variantMappings;
+			for(size_t m = 0; m < mappings.size(); ++m)
+			{
+				document_path const at{ &variants, "mappings", m };
+				report.Optional({ &at, "material" }, mappings[m].material, doc.materials.size(), "materials");
+				for(size_t v = 0; v < mappings[m].variants.size(); ++v)
+				{
+					report.Required({ &at, "variants", v }, mappings[m].variants[v], held.variantNames.size(), "variants");
+				}
+			}
+		}
+	}
+
+	for(size_t i = 0; i < ee.nodes.size(); ++i)
+	{
+		document_path const node{ nullptr, "nodes", i };
+		document_path const at{ &node, "extensions" };
+		Extensions::Node const& it = ee.nodes[i].extensions;
+		document_path const light{ &at, "KHR_lights_punctual" };
+		report.Optional({ &light, "light" }, it.lightIndex, held.punctualLights.size(), "punctual lights");
+		document_path const lod{ &at, "MSFT_lod" };
+		for(size_t k = 0; k < it.msftLodIds.size(); ++k)
+		{
+			report.Required({ &lod, "ids", k }, it.msftLodIds[k], doc.nodes.size(), "nodes");
+		}
+		document_path const instancing{ &at, "EXT_mesh_gpu_instancing" };
+		document_path const attributes{ &instancing, "attributes" };
+		for(auto const& [name, accessor] : it.gpuInstancing.attributes)
+		{
+			report.Required({ &attributes, name.c_str() }, accessor, doc.accessors.size(), "accessors");
+		}
+	}
+
+	for(size_t i = 0; i < ee.scenes.size(); ++i)
+	{
+		document_path const scene{ nullptr, "scenes", i };
+		document_path const extensions{ &scene, "extensions" };
+		document_path const at{ &extensions, "EXT_lights_image_based" };
+		report.Optional({ &at, "light" }, ee.scenes[i].extensions.iblLightIndex, held.iblLights.size(), "image-based lights");
+	}
+
+	for(size_t i = 0; i < ee.animations.size(); ++i)
+	{
+		document_path const animation{ nullptr, "animations", i };
+		document_path const extensions{ &animation, "extensions" };
+		document_path const at{ &extensions, "KRE_root_motion" };
+		document_path const residual{ &at, "residual" };
+		KRE::RootMotion const& motion = ee.animations[i].extensions.rootMotion;
+		report.Optional({ &residual, "input" }, motion.residual_input, doc.accessors.size(), "accessors");
+		report.Optional({ &residual, "output" }, motion.residual_output, doc.accessors.size(), "accessors");
+		report.Optional({ &residual, "target_node" }, motion.residual_target_node, doc.nodes.size(), "nodes");
+		report.Optional({ &at, "attach_node" }, motion.attach_node, doc.nodes.size(), "nodes");
+	}
+	return report.Finish();
+}
+
 }
 
 bool fx::ReadHeld(Schema::raw_value const& held, void* out, Set const& set, load_record& record, std::span<const std::string> path)
@@ -563,16 +707,18 @@ bool fx::ExtensionsAndExtras::Pack(fx::gltf::Document & doc, load_record& record
 
 bool fx::ExtensionsAndExtras::Unpack(fx::gltf::Document const& doc, load_record& record)
 {
-	for(auto const& key : doc.extensionsRequired)
+	bool ok = true;
+	for(size_t i = 0; i < doc.extensionsRequired.size(); ++i)
 	{
-		if(fx::IsFamiliarExtension(key)) continue;
-
-		char buffer[256];
-		snprintf(buffer, sizeof(buffer), "unknown gltf extension: '%s' required", key.c_str());
-		throw std::runtime_error(buffer);
+		if(!fx::IsFamiliarExtension(doc.extensionsRequired[i]))
+		{
+			std::string const path[] = { "extensionsRequired", IndexSegment(i) };
+			PushEntry(record.validation, load_severity::Error, path, 0, 0, "unknown extension '" + doc.extensionsRequired[i] + "'");
+			ok = false;
+		}
 	}
 
-	bool ok = EachArray(doc, *this, [&](char const* name, auto const& array, auto & typed)
+	ok &= EachArray(doc, *this, [&](char const* name, auto const& array, auto & typed)
 	{
 		return UnpackAll(name, array, typed, record);
 	});
@@ -606,5 +752,5 @@ bool fx::ExtensionsAndExtras::Unpack(fx::gltf::Document const& doc, load_record&
 			}
 		}
 	}
-	return ok;
+	return ValidateIndices(doc, *this, record) && ok;
 }

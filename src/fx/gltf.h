@@ -5,7 +5,6 @@
 // ------------------------------------------------------------
 #pragma once
 
-#include "expected/include/tl/expected.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -38,6 +37,7 @@ struct JsonError
 };
 #endif
 
+struct load_record;
 namespace Schema { struct Set; }
 
 namespace fx
@@ -148,9 +148,9 @@ namespace gltf
 
 	namespace detail
 	{
-		std::size_t GetFileSize(std::istream & file);
 		std::string GetDocumentRootPath(std::string_view const& documentFilePath);
-		std::string CreateBufferUriPath(std::string_view const& documentRootPath, std::string_view const& bufferUri);
+		// nullopt where the uri names nothing under the document's directory.
+		std::optional<std::string> CreateBufferUriPath(std::string_view const& documentRootPath, std::string_view const& bufferUri);
 
 		// glTF 2.0 URIs are percent-encoded (RFC 3986 §2.1). nullopt on a '%' not followed by two
 		// hex digits: the parse refuses such a uri rather than reading past it.
@@ -169,15 +169,16 @@ namespace gltf
 		// nullopt on a malformed escape in the part that is decoded.
 		std::optional<std::string> DecodeUriReference(std::string_view raw);
 
-		void LoadBuffers(std::vector<Buffer> & buffers, DataContext const& dataContext);
+		// The whole of a file laid out as a GLB.
+		[[nodiscard]] std::optional<std::vector<std::byte>> ReadGlbBytes(std::istream & input, ReadQuotas const& readQuotas, load_record & record);
+		[[nodiscard]] bool LoadBuffers(std::vector<Buffer> & buffers, DataContext const& dataContext, load_record & record);
 		void ValidateBuffers(std::vector<Buffer> const& buffers, bool useBinaryFormat);
 
-		// Reads a document's structure, JSON text or CBOR bytes, through its table, and writes one. The
-		// error carries the reader's whole report; a read that only warned logs it.
-		[[nodiscard]] std::optional<JsonError> ReadStructure(std::string_view bytes, bool isCbor, void * document, Schema::Set const& set, std::string const& file);
+		// Reads a document's structure, JSON text or CBOR bytes, through its table, and writes one.
+		[[nodiscard]] bool ReadStructure(std::string_view bytes, bool isCbor, void * document, Schema::Set const& set, load_record & record);
 		// A file laid out as a GLB under another magic (a sprite, a particle system): reads its JSON chunk,
 		// then loads `buffers`, a member of `document`, from its BIN chunk; null leaves them unloaded.
-		[[nodiscard]] std::optional<JsonError> ReadContainer(std::span<std::byte const> binary, uint32_t Magic, void * document, Schema::Set const& set, std::vector<Buffer> * buffers, std::string const& documentFilePath, ReadQuotas const& readQuotas);
+		[[nodiscard]] bool ReadContainer(std::span<std::byte const> binary, uint32_t Magic, void * document, Schema::Set const& set, std::vector<Buffer> * buffers, std::string const& documentFilePath, ReadQuotas const& readQuotas, load_record & record);
 		[[nodiscard]] std::optional<JsonError> WriteStructure(void const* document, Schema::Set const& set, bool useCbor, bool pretty, std::string & bytes, std::string const& file);
 		[[nodiscard]] std::optional<JsonError> Save(void const* document, Schema::Set const& set, std::vector<Buffer> const& buffers, std::string const& documentFilePath, bool useBinaryFormat, uint32_t Magic);
     } // namespace detail
@@ -723,19 +724,21 @@ namespace gltf
 		std::size_t binaryOffset{};
 	};
 	
-	tl::expected<Document, JsonError> Load(std::filesystem::path const& documentFilePath);	
-	tl::expected<Document, JsonError> LoadFromText(std::istream & input, const std::string &documentRootPath, ReadQuotas const & readQuotas = {});
-    tl::expected<Document, JsonError> LoadFromText(std::string const& documentFilePath, bool skip_buffers = false, ReadQuotas const& readQuotas = {});
-	
-	tl::expected<Document, JsonError> LoadFromBinary(std::istream & input, std::string const & documentRootPath, ReadQuotas const & readQuotas = {});
-    tl::expected<Document, JsonError> LoadFromBinary(std::string const& documentFilePath, bool skip_buffers = false, ReadQuotas const& readQuotas = {});
-	tl::expected<Document, JsonError> LoadFromBinary(std::vector<std::byte>&& binary, std::string const& documentFilePath, bool skip_buffers = false, ReadQuotas const& readQuotas = {});
+	// A document that passes Validate (gltf_validate.h), or none and at least one Error in the record.
+	// With buffers skipped the document holds no bytes, and nothing about them has been checked.
+	[[nodiscard]] std::optional<Document> Load(std::filesystem::path const& documentFilePath, load_record & record);
+	[[nodiscard]] std::optional<Document> LoadFromText(std::istream & input, std::string const& documentRootPath, load_record & record, ReadQuotas const& readQuotas = {});
+	[[nodiscard]] std::optional<Document> LoadFromText(std::string const& documentFilePath, load_record & record, bool skip_buffers = false, ReadQuotas const& readQuotas = {});
+
+	[[nodiscard]] std::optional<Document> LoadFromBinary(std::istream & input, std::string const& documentRootPath, load_record & record, ReadQuotas const& readQuotas = {});
+	[[nodiscard]] std::optional<Document> LoadFromBinary(std::string const& documentFilePath, load_record & record, bool skip_buffers = false, ReadQuotas const& readQuotas = {});
+	[[nodiscard]] std::optional<Document> LoadFromBinary(std::vector<std::byte>&& binary, std::string const& documentFilePath, load_record & record, bool skip_buffers = false, ReadQuotas const& readQuotas = {});
+
+	// Fills a document loaded with its buffers skipped; only then is it one a load would have returned.
+	[[nodiscard]] bool LoadExternalBuffers(Document & document, std::string const& documentFilePath, load_record & record, ReadQuotas const& readQuotas = {});
 
 	[[nodiscard]] std::optional<JsonError> Save(Document const & document, std::ostream & output, const std::string &documentRootPath, bool useBinaryFormat, bool useCbor = false);
     [[nodiscard]] std::optional<JsonError> Save(Document const& document, std::string documentFilePath, bool useBinaryFormat, bool useCbor = false);
-	
-
-	[[nodiscard]] std::optional<JsonError> LoadExternalBuffers(Document & document, std::string const& documentFilePath, ReadQuotas const& readQuotas = {});
 } // namespace gltf
 
 

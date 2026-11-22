@@ -6,9 +6,11 @@
 // See the LICENSE file in the repo root for full license information.
 // ------------------------------------------------------------
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -17,10 +19,10 @@
 #include <vector>
 
 #include "gltf_tables.h"
+#include "gltf_validate.h"
 #include "Schema/schema_cbor.h"
 #include "Schema/schema_json.h"
 #include "Support/load_record.h"
-#include <loguru/loguru.hpp>
 #define GLTF_SAVE 1
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || (defined(_HAS_CXX17) && _HAS_CXX17 == 1)
@@ -239,14 +241,14 @@ namespace gltf
 			return decoded;
 		}
 
-		std::string CreateBufferUriPath(std::string_view const& documentRootPath, std::string_view const& bufferUri)
+		std::optional<std::string> CreateBufferUriPath(std::string_view const& documentRootPath, std::string_view const& bufferUri)
         {
 			// A buffer uri is a relative reference, like an image's (RFC 3986): `..` is legal, but an
 			// absolute path or a scheme (the parse already took `data:` out, as an embedded buffer)
 			// names nothing under the document's directory.
             if (bufferUri.empty() || bufferUri.front() == '/' || bufferUri.front() == '\\' || HasUriScheme(bufferUri))
             {
-                throw invalid_gltf_document("Invalid buffer.uri value", bufferUri);
+                return std::nullopt;
             }
 
             std::string documentRoot = std::string(documentRootPath);
@@ -258,7 +260,8 @@ namespace gltf
                 }
             }
 
-            return documentRoot += bufferUri;
+            documentRoot += bufferUri;
+            return documentRoot;
         }
 
     } // namespace detail
@@ -303,131 +306,176 @@ namespace gltf
     {
 
 
-        std::size_t GetFileSize(std::istream & file)
-        {
-            file.seekg(0, file.end);
-            const std::streampos fileSize = file.tellg();
-            file.seekg(0, file.beg);
-
-            if (fileSize < 0)
-            {
-                throw std::system_error(std::make_error_code(std::errc::io_error));
-            }
-
-            return static_cast<std::size_t>(fileSize);
-        }
-
-         void MaterializeData(Buffer & buffer)
-        {
-            const std::size_t startPos = std::char_traits<char>::length(detail::MimetypeApplicationOctet) + 1;
-            const std::size_t base64Length = buffer.uri.length() - startPos;
-            const std::size_t decodedEstimate = base64Length / 4 * 3;
-            if ((decodedEstimate - 2) > buffer.byteLength) // we need to give room for padding...
-            {
-                throw invalid_gltf_document("Invalid buffer.uri value", "malformed base64");
-            }
-
-#if defined(FX_GLTF_HAS_CPP_17)
-            const bool success = base64::TryDecode({ &buffer.uri[startPos], base64Length }, buffer.data);
-#else
-            const bool success = base64::TryDecode(buffer.uri.substr(startPos), buffer.data);
-#endif
-            if (!success)
-            {
-                throw invalid_gltf_document("Invalid buffer.uri value", "malformed base64");
-            }
-
-            // The estimate above only bounds byteLength from above; consumers bound
-            // bufferViews against byteLength, so a shorter decode would be over-read.
-            if (buffer.data.size() < buffer.byteLength)
-            {
-                throw invalid_gltf_document("Invalid buffer.uri value", "decoded data is shorter than byteLength");
-            }
-        }
-
-		void LoadBuffers(std::vector<Buffer> & buffers, DataContext const& dataContext)
-        {
-				if (buffers.size() > dataContext.readQuotas.MaxBufferCount)
-				{
-					throw invalid_gltf_document("Quota exceeded : number of buffers > MaxBufferCount");
-				}
-	
-				for (auto & buffer : buffers)
-				{
-					if (buffer.byteLength == 0)
-					{
-						throw invalid_gltf_document("Invalid buffer.byteLength value : 0");
-					}
-	
-					if (buffer.byteLength > dataContext.readQuotas.MaxBufferByteLength)
-					{
-						throw invalid_gltf_document("Quota exceeded : buffer.byteLength > MaxBufferByteLength");
-					}
-	
-					if (!buffer.uri.empty())
-					{
-						if (buffer.IsEmbeddedResource())
-						{
-							detail::MaterializeData(buffer);
-						}
-						else
-						{
-							std::ifstream fileData(detail::CreateBufferUriPath(dataContext.bufferRootPath, buffer.uri), std::ios::binary);
-							if (!fileData.good())
-							{
-								throw invalid_gltf_document("Invalid buffer.uri value", buffer.uri);
-							}
-	
-							buffer.data.resize(buffer.byteLength);
-							fileData.read(reinterpret_cast<char *>(&buffer.data[0]), buffer.byteLength);
-						}
-					}
-					else if (dataContext.binaryData.size())
-					{
-						detail::ChunkHeader header;
-	
-						auto binary = dataContext.binaryData;
-						if (uint64_t{dataContext.binaryOffset} + detail::ChunkHeaderSize > binary.size())
-						{
-							throw invalid_gltf_document("Invalid buffer data");
-						}
-						std::memcpy(&header, &binary[dataContext.binaryOffset], detail::ChunkHeaderSize);
-	
-						if (header.chunkType != detail::GLBChunkBIN || header.chunkLength < buffer.byteLength ||
-							uint64_t{dataContext.binaryOffset} + detail::ChunkHeaderSize + header.chunkLength > binary.size())
-						{
-							throw invalid_gltf_document("Invalid buffer data");
-						}
-	
-						buffer.data.resize(buffer.byteLength);
-						std::memcpy(&buffer.data[0], &binary[dataContext.binaryOffset + detail::ChunkHeaderSize], buffer.byteLength);
-					}
-				}
-        }
-
-		std::optional<JsonError> ReadStructure(std::string_view bytes, bool isCbor, void * document, Schema::Set const& set, std::string const& file)
+		static void Fail(load_record & record, std::span<std::string const> path, std::string && text)
 		{
-			load_record record;
-			record.who = "fx-gltf";
-			record.where = file;
+			PushEntry(record.reading, load_severity::Error, path, 0, 0, std::move(text));
+		}
 
+		std::optional<std::vector<std::byte>> ReadGlbBytes(std::istream & input, ReadQuotas const& readQuotas, load_record & record)
+		{
+			input.seekg(0, input.end);
+			std::streamoff const fileSize = input.tellg();
+			input.seekg(0, input.beg);
+			if (fileSize < 0)
+			{
+				Fail(record, {}, "cannot read the file");
+				return std::nullopt;
+			}
+			if (std::size_t(fileSize) < HeaderSize)
+			{
+				Fail(record, {}, "Invalid GLB file");
+				return std::nullopt;
+			}
+			if (std::size_t(fileSize) > readQuotas.MaxFileSize)
+			{
+				Fail(record, {}, "Quota exceeded : file size > MaxFileSize");
+				return std::nullopt;
+			}
+			std::vector<std::byte> binary(static_cast<std::size_t>(fileSize));
+			input.read(reinterpret_cast<char *>(binary.data()), fileSize);
+			if (input.gcount() != fileSize)
+			{
+				Fail(record, {}, "cannot read the file");
+				return std::nullopt;
+			}
+			return binary;
+		}
+
+		static std::optional<std::vector<std::byte>> ReadGlbFile(std::string const& path, ReadQuotas const& readQuotas, load_record & record)
+		{
+			std::ifstream file(path, std::ios::binary);
+			if (!file.is_open())
+			{
+				Fail(record, {}, "cannot open the file");
+				return std::nullopt;
+			}
+			return ReadGlbBytes(file, readQuotas, record);
+		}
+
+		static bool DecodeEmbedded(Buffer & buffer, std::span<std::string const> path, load_record & record)
+		{
+			const std::size_t startPos = std::char_traits<char>::length(detail::MimetypeApplicationOctet) + 1;
+			const std::size_t base64Length = buffer.uri.length() - startPos;
+			const std::size_t decodedEstimate = base64Length / 4 * 3;
+			// Two bytes of room for padding.
+			if (buffer.uri.length() < startPos || decodedEstimate > std::size_t(buffer.byteLength) + 2
+				|| !base64::TryDecode({ &buffer.uri[startPos], base64Length }, buffer.data))
+			{
+				Fail(record, path, "Invalid buffer.uri value : malformed base64");
+				return false;
+			}
+
+			// The estimate above only bounds byteLength from above; consumers bound
+			// bufferViews against byteLength, so a shorter decode would be over-read.
+			if (buffer.data.size() < buffer.byteLength)
+			{
+				Fail(record, path, "Invalid buffer.uri value : decoded data is shorter than byteLength");
+				return false;
+			}
+			return true;
+		}
+
+		static bool ReadExternal(Buffer & buffer, std::string const& rootPath, std::span<std::string const> path, load_record & record)
+		{
+			auto const filePath = CreateBufferUriPath(rootPath, buffer.uri);
+			std::ifstream file;
+			if (filePath)
+			{
+				file.open(*filePath, std::ios::binary);
+			}
+			if (!filePath || !file.good())
+			{
+				Fail(record, path, "Invalid buffer.uri value : " + buffer.uri);
+				return false;
+			}
+			// Held against the file before it sizes an allocation.
+			file.seekg(0, file.end);
+			std::streamoff const fileSize = file.tellg();
+			file.seekg(0, file.beg);
+			if (fileSize < 0 || uint64_t(fileSize) < buffer.byteLength)
+			{
+				Fail(record, path, std::format("'{}' has {} bytes, fewer than byteLength, {}", buffer.uri, std::max<std::streamoff>(fileSize, 0), buffer.byteLength));
+				return false;
+			}
+			buffer.data.resize(buffer.byteLength);
+			file.read(reinterpret_cast<char *>(buffer.data.data()), buffer.byteLength);
+			if (file.gcount() != std::streamsize(buffer.byteLength))
+			{
+				Fail(record, path, "cannot read '" + buffer.uri + "'");
+				return false;
+			}
+			return true;
+		}
+
+		static bool ReadChunk(Buffer & buffer, DataContext const& dataContext, std::span<std::string const> path, load_record & record)
+		{
+			auto const binary = dataContext.binaryData;
+			uint64_t const start = uint64_t{dataContext.binaryOffset} + ChunkHeaderSize;
+			ChunkHeader header;
+			if (start <= binary.size())
+			{
+				std::memcpy(&header, &binary[dataContext.binaryOffset], ChunkHeaderSize);
+			}
+			if (start > binary.size() || header.chunkType != GLBChunkBIN || header.chunkLength < buffer.byteLength
+				|| start + header.chunkLength > binary.size())
+			{
+				Fail(record, path, "Invalid buffer data");
+				return false;
+			}
+			buffer.data.resize(buffer.byteLength);
+			std::memcpy(buffer.data.data(), &binary[start], buffer.byteLength);
+			return true;
+		}
+
+		bool LoadBuffers(std::vector<Buffer> & buffers, DataContext const& dataContext, load_record & record)
+		{
+			std::string path[] = { "buffers", {} };
+			if (buffers.size() > dataContext.readQuotas.MaxBufferCount)
+			{
+				Fail(record, std::span(path, 1), "Quota exceeded : number of buffers > MaxBufferCount");
+				return false;
+			}
+
+			bool ok = true;
+			for (std::size_t i = 0; i < buffers.size(); ++i)
+			{
+				Buffer & buffer = buffers[i];
+				path[1] = IndexSegment(i);
+				if (buffer.byteLength == 0)
+				{
+					Fail(record, path, "Invalid buffer.byteLength value : 0");
+					ok = false;
+				}
+				else if (buffer.byteLength > dataContext.readQuotas.MaxBufferByteLength)
+				{
+					Fail(record, path, "Quota exceeded : buffer.byteLength > MaxBufferByteLength");
+					ok = false;
+				}
+				else if (buffer.IsEmbeddedResource())
+				{
+					ok &= DecodeEmbedded(buffer, path, record);
+				}
+				else if (!buffer.uri.empty())
+				{
+					ok &= ReadExternal(buffer, dataContext.bufferRootPath, path, record);
+				}
+				else if (!dataContext.binaryData.empty())
+				{
+					ok &= ReadChunk(buffer, dataContext, path, record);
+				}
+			}
+			return ok;
+		}
+
+		bool ReadStructure(std::string_view bytes, bool isCbor, void * document, Schema::Set const& set, load_record & record)
+		{
 			// A chunk is padded up to a 4-byte boundary. CBOR stops at the value's end, so its pad is
 			// only bytes not consumed; a JSON chunk's is spaces, or NULs from writers that pad it as they
 			// pad the BIN chunk.
 			std::size_t consumed = 0;
-			bool const ok = isCbor
+			return isCbor
 				? Schema::ReadCbor(std::as_bytes(std::span(bytes)), document, set, record, nullptr, &consumed)
 				: Schema::ReadJson(bytes.substr(0, bytes.find_last_not_of('\0') + 1), document, set, record);
-			std::string report = FormatLoadRecord(record);
-			if (!ok)
-			{
-				return JsonError{ .file = file, .what = std::move(report) };
-			}
-			if (!report.empty())
-			{
-				LOG_F(WARNING, "%s", report.c_str());
-			}
-			return {};
 		}
 
 		// What the header of `binary` says of its structure chunk. Every length in it is a claim until held
@@ -455,29 +503,16 @@ namespace gltf
 			return std::string_view(reinterpret_cast<char const*>(binary.data()) + HeaderSize, header.jsonHeader.chunkLength);
 		}
 
-		std::optional<JsonError> ReadContainer(std::span<std::byte const> binary, uint32_t Magic, void * document, Schema::Set const& set, std::vector<Buffer> * buffers, std::string const& documentFilePath, ReadQuotas const& readQuotas)
+		bool ReadContainer(std::span<std::byte const> binary, uint32_t Magic, void * document, Schema::Set const& set, std::vector<Buffer> * buffers, std::string const& documentFilePath, ReadQuotas const& readQuotas, load_record & record)
 		{
 			auto const header = ReadHeader(binary);
 			if (!header || header->magic != Magic)
 			{
-				return JsonError{ .file = documentFilePath, .what = "Invalid Json header" };
+				Fail(record, {}, "Invalid Json header");
+				return false;
 			}
-			if (auto error = ReadStructure(StructureChunk(binary, *header), false, document, set, documentFilePath))
-			{
-				return error;
-			}
-			try
-			{
-				if (buffers)
-				{
-					LoadBuffers(*buffers, { GetDocumentRootPath(documentFilePath), readQuotas, binary, header->jsonHeader.chunkLength + HeaderSize });
-				}
-				return {};
-			}
-			catch (std::exception & e)
-			{
-				return JsonError{ .file = documentFilePath, .what = e.what() };
-			}
+			return ReadStructure(StructureChunk(binary, *header), false, document, set, record)
+				&& (!buffers || LoadBuffers(*buffers, { GetDocumentRootPath(documentFilePath), readQuotas, binary, header->jsonHeader.chunkLength + HeaderSize }, record));
 		}
 
 		std::optional<JsonError> WriteStructure(void const* document, Schema::Set const& set, bool useCbor, bool pretty, std::string & bytes, std::string const& file)
@@ -500,18 +535,16 @@ namespace gltf
 			return {};
 		}
 
-		static tl::expected<Document, JsonError> Create(std::string_view bytes, bool isCbor, DataContext const& dataContext, std::string const& file, bool skip_buffers)
+		static std::optional<Document> Create(std::string_view bytes, bool isCbor, DataContext const& dataContext, std::string const& file, bool skip_buffers, load_record & record)
 		{
-			Document document;
-			if (auto error = ReadStructure(bytes, isCbor, &document, kDocumentSet, file))
+			std::optional<Document> document(std::in_place);
+			if (!ReadStructure(bytes, isCbor, &*document, kDocumentSet, record)
+				|| !(skip_buffers || LoadBuffers(document->buffers, dataContext, record))
+				|| !Validate(*document, skip_buffers ? buffer_bytes::Skipped : buffer_bytes::Loaded, record))
 			{
-				return tl::unexpected(std::move(*error));
+				return std::nullopt;
 			}
-			if (!skip_buffers)
-			{
-				LoadBuffers(document.buffers, dataContext);
-			}
-			document.name = file;
+			document->name = file;
 			return document;
 		}
 
@@ -623,12 +656,10 @@ namespace gltf
 					Buffer const& buffer = buffers[externalBufferIndex];
 					if (!buffer.IsEmbeddedResource())
 					{
-						auto path = detail::CreateBufferUriPath(documentRootPath, buffer.uri);
-	
-						std::ofstream fileData(detail::CreateBufferUriPath(documentRootPath, buffer.uri), std::ios::binary);
+						std::ofstream fileData(detail::CreateBufferUriPath(documentRootPath, buffer.uri).value_or(std::string()), std::ios::binary);
 						if (!fileData.good())
 						{
-							throw invalid_gltf_document("Invalid buffer.uri value", path);
+							throw invalid_gltf_document("Invalid buffer.uri value", buffer.uri);
 						}
 	
 						fileData.write(reinterpret_cast<char const *>(&buffer.data[0]), buffer.byteLength);
@@ -647,192 +678,87 @@ namespace gltf
 #endif
     } // namespace detail
 
-    tl::expected<Document, JsonError> LoadFromText(std::string const& documentFilePath, bool skip_buffers, ReadQuotas const& readQuotas)
-    {
-        try
-        {
-            std::ifstream file(documentFilePath);
-            if (!file.is_open())
-            {
-                throw std::system_error(std::make_error_code(std::errc::no_such_file_or_directory));
-            }
+	std::optional<Document> LoadFromText(std::istream & input, std::string const& documentRootPath, load_record & record, ReadQuotas const& readQuotas)
+	{
+		return detail::Create(detail::ReadText(input), false, { documentRootPath, readQuotas }, documentRootPath, false, record);
+	}
 
-            return detail::Create(detail::ReadText(file), false, { detail::GetDocumentRootPath(documentFilePath), readQuotas }, documentFilePath, skip_buffers);
-        }
-        catch (std::exception & e)
-        {
-			return tl::unexpected(JsonError{.file=documentFilePath,.what=e.what()});
-        }
-    }
-
-	std::optional<JsonError> LoadExternalBuffers(Document & document, std::string const& documentFilePath, ReadQuotas const& readQuotas)
-    {
-		try
-        {
-			detail::LoadBuffers(document.buffers, { detail::GetDocumentRootPath(documentFilePath), readQuotas });
-			return {};
+	std::optional<Document> LoadFromText(std::string const& documentFilePath, load_record & record, bool skip_buffers, ReadQuotas const& readQuotas)
+	{
+		std::ifstream file(documentFilePath);
+		if (!file.is_open())
+		{
+			detail::Fail(record, {}, "cannot open the file");
+			return std::nullopt;
 		}
-        catch (std::exception & e)
-        {
-			return JsonError{.file=documentFilePath,.what=e.what()};
-        }
+		return detail::Create(detail::ReadText(file), false, { detail::GetDocumentRootPath(documentFilePath), readQuotas }, documentFilePath, skip_buffers, record);
 	}
 
-    tl::expected<Document, JsonError> LoadFromBinary(std::vector<std::byte>&& binary, std::string const& documentFilePath, bool skip_buffers, ReadQuotas const& readQuotas)
-    {
-        // Take ownership now: the caller's file buffer must die when this call returns.
-        std::vector<std::byte> owned = std::move(binary);
-        try
-        {
-            auto const header = detail::ReadHeader(owned);
-            bool const isCbor = header && header->magic == detail::GLBHeaderMagicCBOR;
-            if (!header || (!isCbor && header->magic != detail::GLBHeaderMagic))
-            {
-                throw invalid_gltf_document("Invalid GLB header");
-            }
-
-            // Only the structural decode differs; BIN framing (DataContext.binaryOffset
-            // below) is identical for both, since chunkLength is the structural chunk's
-            // byte count either way.
-            return detail::Create(
-                detail::StructureChunk(owned, *header),
-                isCbor,
-                { detail::GetDocumentRootPath(documentFilePath), readQuotas, owned, header->jsonHeader.chunkLength + detail::HeaderSize },
-                documentFilePath,
-                skip_buffers);
-        }
-        catch (std::exception & e)
-        {
-			return tl::unexpected(JsonError{.file=documentFilePath,.what=e.what()});
-        }
-    }
-
-	tl::expected<Document, JsonError> LoadFromBinary(std::string const& documentFilePath, bool skip_buffers, ReadQuotas const& readQuotas)
+	bool LoadExternalBuffers(Document & document, std::string const& documentFilePath, load_record & record, ReadQuotas const& readQuotas)
 	{
-		try
-		{
-			std::vector<std::byte> binary{};
-			{
-				std::ifstream file(documentFilePath, std::ios::binary);
-				if (!file.is_open())
-				{
-					throw std::system_error(std::make_error_code(std::errc::no_such_file_or_directory), documentFilePath);
-				}
-	
-				const std::size_t fileSize = detail::GetFileSize(file);
-				if (fileSize < detail::HeaderSize)
-				{
-					throw invalid_gltf_document("Invalid GLB file");
-				}
-	
-				if (fileSize > readQuotas.MaxFileSize)
-				{
-					throw invalid_gltf_document("Quota exceeded : file size > MaxFileSize");
-				}
-	
-				binary.resize(fileSize);
-				file.read(reinterpret_cast<char *>(&binary[0]), fileSize);
-			}
-	
-			return LoadFromBinary(std::move(binary), documentFilePath, skip_buffers, readQuotas);
-        }
-        catch (std::exception & e)
-        {
-			return tl::unexpected(JsonError{.file=documentFilePath,.what=e.what()});
-        }
+		return detail::LoadBuffers(document.buffers, { detail::GetDocumentRootPath(documentFilePath), readQuotas }, record)
+			&& Validate(document, buffer_bytes::Loaded, record);
 	}
 
-
-	 tl::expected<Document, JsonError> Load(const std::filesystem::path &documentFilePath)
+	std::optional<Document> LoadFromBinary(std::vector<std::byte>&& binary, std::string const& documentFilePath, load_record & record, bool skip_buffers, ReadQuotas const& readQuotas)
 	{
-		try
+		// Take ownership now: the caller's file buffer must die when this call returns.
+		std::vector<std::byte> const owned = std::move(binary);
+		auto const header = detail::ReadHeader(owned);
+		bool const isCbor = header && header->magic == detail::GLBHeaderMagicCBOR;
+		if (!header || (!isCbor && header->magic != detail::GLBHeaderMagic))
 		{
-			std::ifstream stream(documentFilePath.string(), std::ios::binary);
-			
-			if (!stream.is_open())
-			{
-				throw std::system_error(std::make_error_code(std::errc::no_such_file_or_directory), documentFilePath);
-			}
-	
-			auto start = stream.tellg();
-			stream.seekg(0, std::ios::end);
-			auto size = stream.tellg();
-			stream.seekg(start, std::ios::beg);
-	
-			if(size < 4)
-				return {};
-
-			auto documentRootPath = documentFilePath.parent_path().string();
-
-			uint32_t magic;
-			auto pos = stream.tellg();
-			stream.read((char*)&magic, 4);
-			stream.seekg(pos);
-
-			// Both binary framings: a cooked .lf_glb carries the CBOR magic, and
-			// LoadFromBinary already decodes either -- only this dispatch missed it.
-			if(magic == fx::gltf::detail::GLBHeaderMagic || magic == fx::gltf::detail::GLBHeaderMagicCBOR)
-			{
-				auto doc = fx::gltf::LoadFromBinary(stream, documentRootPath);
-				return doc;
-			}
-
-
-			auto doc = fx::gltf::LoadFromText(stream, documentRootPath);
-			return doc;
+			detail::Fail(record, {}, "Invalid GLB header");
+			return std::nullopt;
 		}
-        catch (std::exception & e)
-        {
-			return tl::unexpected(JsonError{.file=documentFilePath,.what=e.what()});
-        }
+
+		// Only the structural decode differs; BIN framing (DataContext.binaryOffset
+		// below) is identical for both, since chunkLength is the structural chunk's
+		// byte count either way.
+		return detail::Create(
+			detail::StructureChunk(owned, *header),
+			isCbor,
+			{ detail::GetDocumentRootPath(documentFilePath), readQuotas, owned, header->jsonHeader.chunkLength + detail::HeaderSize },
+			documentFilePath,
+			skip_buffers,
+			record);
 	}
 
-	tl::expected<Document, JsonError> LoadFromText(std::istream & input, std::string const & documentRootPath, ReadQuotas const & readQuotas)
-	{	
-		try
-		{
-			return detail::Create(detail::ReadText(input), false, { documentRootPath, readQuotas }, documentRootPath, false);
-        }
-        catch (std::exception & e)
-        {
-			return tl::unexpected(JsonError{.file=documentRootPath,.what=e.what()});
-        }	
-	}
-	
-	tl::expected<Document, JsonError> LoadFromBinary(std::istream & input, std::string const & documentRootPath, ReadQuotas const & readQuotas)
+	std::optional<Document> LoadFromBinary(std::string const& documentFilePath, load_record & record, bool skip_buffers, ReadQuotas const& readQuotas)
 	{
-		try
+		auto binary = detail::ReadGlbFile(documentFilePath, readQuotas, record);
+		if (!binary)
 		{
-			std::vector<std::byte> binary{};
-			{
-				if (input.bad())
-				{
-					throw std::system_error(std::make_error_code(std::errc::no_such_file_or_directory), documentRootPath);
-				}
-	
-				const std::size_t fileSize = detail::GetFileSize(input);
-				if (fileSize < detail::HeaderSize)
-				{
-					throw invalid_gltf_document("Invalid GLB file");
-				}
-	
-				if (fileSize > readQuotas.MaxFileSize)
-				{
-					throw invalid_gltf_document("Quota exceeded : file size > MaxFileSize");
-				}
-	
-				binary.resize(fileSize);
-				input.read(reinterpret_cast<char *>(&binary[0]), fileSize);
-			}
-	
-			return LoadFromBinary(std::move(binary), documentRootPath, false, readQuotas);	
-        }
-        catch (std::exception & e)
-        {
-			return tl::unexpected(JsonError{.file=documentRootPath,.what=e.what()});
-        }		
+			return std::nullopt;
+		}
+		return LoadFromBinary(std::move(*binary), documentFilePath, record, skip_buffers, readQuotas);
 	}
-	
+
+	std::optional<Document> LoadFromBinary(std::istream & input, std::string const& documentRootPath, load_record & record, ReadQuotas const& readQuotas)
+	{
+		auto binary = detail::ReadGlbBytes(input, readQuotas, record);
+		if (!binary)
+		{
+			return std::nullopt;
+		}
+		return LoadFromBinary(std::move(*binary), documentRootPath, record, false, readQuotas);
+	}
+
+	std::optional<Document> Load(std::filesystem::path const& documentFilePath, load_record & record)
+	{
+		uint32_t magic = 0;
+		{
+			std::ifstream stream(documentFilePath, std::ios::binary);
+			stream.read(reinterpret_cast<char *>(&magic), sizeof magic);
+		}
+		// Both binary framings: a cooked .lf_glb carries the CBOR magic.
+		if (magic == detail::GLBHeaderMagic || magic == detail::GLBHeaderMagicCBOR)
+		{
+			return LoadFromBinary(documentFilePath.string(), record);
+		}
+		return LoadFromText(documentFilePath.string(), record);
+	}
+
 	std::optional<JsonError> Save(Document const & document, std::ostream & output, std::string const & documentRootPath, bool useBinaryFormat, bool useCbor)
 	{
 		try
@@ -904,12 +830,10 @@ namespace gltf
 				Buffer const & buffer = document.buffers[externalBufferIndex];
 				if (!buffer.IsEmbeddedResource())
 				{
-					auto path = detail::CreateBufferUriPath(documentRootPath, buffer.uri);
-	
-					std::ofstream fileData(path, std::ios::binary);
+					std::ofstream fileData(detail::CreateBufferUriPath(documentRootPath, buffer.uri).value_or(std::string()), std::ios::binary);
 					if (!fileData.good())
 					{
-						throw invalid_gltf_document("Invalid buffer.uri value", path);
+						throw invalid_gltf_document("Invalid buffer.uri value", buffer.uri);
 					}
 					
 					fileData.write(reinterpret_cast<char const *>(&buffer.data[0]), buffer.byteLength);

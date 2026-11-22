@@ -1,7 +1,9 @@
-// What the core glTF structs read and write, pinned through Load and Save alone so the tests do not
-// know which JSON library is underneath. A write is judged by its parsed value: key order and the
-// spelling of a float are not.
+// What the core glTF structs read and write, pinned through the document tables and Save alone so the
+// tests do not know which JSON library is underneath. A write is judged by its parsed value: key order
+// and the spelling of a float are not. The loaders also hold a document to the rules of
+// fx/gltf_validate.h, which these one-member documents do not satisfy, so the tables are read directly.
 #include "fx/gltf.h"
+#include "fx/gltf_tables.h"
 #include "Json/json_document.h"
 #include "Support/load_record.h"
 #include "generated/tree_paths.h"
@@ -14,8 +16,10 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 namespace
 {
@@ -31,14 +35,27 @@ std::string FixtureText()
 	return Slurp(std::string(REPO_ROOT) + "/tests/data/gltf/core_structs.gltf");
 }
 
-tl::expected<fx::gltf::Document, JsonError> Parse(std::string const& text)
+struct parsed : std::optional<fx::gltf::Document>
 {
-	std::istringstream in(text);
-	return fx::gltf::LoadFromText(in, "");
+	std::string why;
+};
+
+parsed Parse(std::string const& text)
+{
+	load_record record;
+	parsed out;
+	out.emplace();
+	if(!fx::gltf::detail::ReadStructure(text, false, &*out, fx::gltf::kDocumentSet, record)
+	|| !fx::gltf::detail::LoadBuffers(out->buffers, {"", {}}, record))
+	{
+		out.reset();
+	}
+	out.why = FormatLoadRecord(record);
+	return out;
 }
 
 // One-member documents, so a test states only the struct it is about.
-tl::expected<fx::gltf::Document, JsonError> ParseWith(std::string const& members)
+parsed ParseWith(std::string const& members)
 {
 	return Parse(R"({"asset":{"version":"2.0"},)" + members + "}");
 }
@@ -129,7 +146,7 @@ bool Same(yyjson_val* a, yyjson_val* b, std::string const& at, std::string& why)
 void ExpectWrites(std::string const& members, std::string const& expected)
 {
 	auto const doc = ParseWith(members);
-	ASSERT_TRUE(doc.has_value()) << doc.error().what;
+	ASSERT_TRUE(doc.has_value()) << doc.why;
 	EXPECT_TRUE(SameJson(R"({"asset":{"version":"2.0"},)" + expected + "}", Written(*doc)));
 }
 
@@ -141,10 +158,20 @@ std::string Cbor(fx::gltf::Document const& doc)
 	return out.str();
 }
 
-tl::expected<fx::gltf::Document, JsonError> Binary(std::string const& bytes)
+parsed Binary(std::string const& bytes)
 {
-	auto const* p = reinterpret_cast<std::byte const*>(bytes.data());
-	return fx::gltf::LoadFromBinary(std::vector<std::byte>(p, p + bytes.size()), "mem", true);
+	load_record record;
+	parsed out;
+	out.emplace();
+	fx::gltf::detail::GLBHeader header;
+	std::memcpy(&header, bytes.data(), sizeof(header));
+	if(!fx::gltf::detail::ReadStructure(std::string_view(bytes).substr(sizeof(header), header.jsonHeader.chunkLength),
+		header.magic == fx::gltf::detail::GLBHeaderMagicCBOR, &*out, fx::gltf::kDocumentSet, record))
+	{
+		out.reset();
+	}
+	out.why = FormatLoadRecord(record);
+	return out;
 }
 
 }
@@ -152,7 +179,7 @@ tl::expected<fx::gltf::Document, JsonError> Binary(std::string const& bytes)
 TEST(FxGltfCore, EveryMemberReads)
 {
 	auto const loaded = Parse(FixtureText());
-	ASSERT_TRUE(loaded.has_value()) << loaded.error().what;
+	ASSERT_TRUE(loaded.has_value()) << loaded.why;
 	fx::gltf::Document const& d = *loaded;
 
 	EXPECT_EQ(d.asset.copyright, "c");
@@ -204,7 +231,7 @@ TEST(FxGltfCore, EveryMemberIsWrittenBack)
 	expected.replace(expected.find(empty), empty.size(), "{}, {}");
 
 	auto const loaded = Parse(FixtureText());
-	ASSERT_TRUE(loaded.has_value()) << loaded.error().what;
+	ASSERT_TRUE(loaded.has_value()) << loaded.why;
 	EXPECT_TRUE(SameJson(expected, Written(*loaded)));
 }
 
@@ -222,7 +249,7 @@ TEST(FxGltfCore, CborAndJsonChunksCarryTheSameDocument)
 		std::memcpy(&chunk, bytes.data() + 12, 4);
 		EXPECT_EQ(chunk % 4, 0u);
 		auto const back = Binary(bytes);
-		ASSERT_TRUE(back.has_value()) << back.error().what;
+		ASSERT_TRUE(back.has_value()) << back.why;
 		EXPECT_TRUE(SameJson(Written(*loaded), Written(*back)));
 	}
 }
@@ -234,7 +261,7 @@ TEST(FxGltfCore, CborTakesNulPadding)
 		auto doc = ParseWith(R"("nodes":[{"name":")" + std::string(n, 'x') + R"("}])");
 		ASSERT_TRUE(doc.has_value());
 		auto const back = Binary(Cbor(*doc));
-		ASSERT_TRUE(back.has_value()) << back.error().what;
+		ASSERT_TRUE(back.has_value()) << back.why;
 		EXPECT_EQ(back->nodes[0].name.size(), n);
 	}
 }
@@ -248,7 +275,7 @@ TEST(FxGltfCore, AJsonChunkMayBePaddedWithNuls)
 		{uint32_t(chunk.size()), fx::gltf::detail::GLBChunkJSON}};
 	header.length = uint32_t(sizeof(header) + chunk.size());
 	auto const doc = Binary(std::string(reinterpret_cast<char const*>(&header), sizeof(header)) + chunk);
-	ASSERT_TRUE(doc.has_value()) << doc.error().what;
+	ASSERT_TRUE(doc.has_value()) << doc.why;
 	EXPECT_EQ(doc->nodes[0].name, "a");
 }
 
@@ -327,10 +354,10 @@ TEST(FxGltfCore, ANullValueIsNotARequiredOne)
 TEST(FxGltfCore, TheLargestFloatRoundTripsAndALargerNumberIsRefused)
 {
 	auto const doc = ParseWith(R"("accessors":[{"componentType":5126,"count":1,"type":"VEC2","max":[3.4028235e+38],"min":[-3.4028235e+38]}])");
-	ASSERT_TRUE(doc.has_value()) << doc.error().what;
+	ASSERT_TRUE(doc.has_value()) << doc.why;
 	EXPECT_EQ(doc->accessors[0].max, std::vector<float>{FLT_MAX});
 	auto const again = Parse(Written(*doc));
-	ASSERT_TRUE(again.has_value()) << again.error().what;
+	ASSERT_TRUE(again.has_value()) << again.why;
 	EXPECT_EQ(again->accessors[0].min, std::vector<float>{-FLT_MAX});
 	EXPECT_FALSE(ParseWith(R"("nodes":[{"translation":[1e39,0,0]}])").has_value());
 }
@@ -356,7 +383,7 @@ TEST(FxGltfCore, OnlyTheChosenCameraIsRead)
 {
 	auto const doc = ParseWith(
 		R"("cameras":[{"type":"perspective","perspective":{"yfov":1,"znear":2},"orthographic":{"xmag":9,"ymag":9,"zfar":9,"znear":9}}])");
-	ASSERT_TRUE(doc.has_value()) << doc.error().what;
+	ASSERT_TRUE(doc.has_value()) << doc.why;
 	EXPECT_TRUE(SameJson(R"({"asset":{"version":"2.0"},"cameras":[{"type":"perspective","perspective":{"yfov":1,"znear":2}}]})",
 		Written(*doc)));
 }
@@ -376,7 +403,7 @@ TEST(FxGltfCore, DefaultsAreOmitted)
 TEST(FxGltfCore, UnknownKeysAreIgnoredAndTheLastDuplicateWins)
 {
 	auto const doc = ParseWith(R"("bogus":{"a":1},"nodes":[{"bogus":[1],"name":"a","name":"b","mesh":1,"mesh":2,"extras":{"a":1},"extras":{"b":2}}])");
-	ASSERT_TRUE(doc.has_value()) << doc.error().what;
+	ASSERT_TRUE(doc.has_value()) << doc.why;
 	EXPECT_EQ(doc->nodes[0].name, "b");
 	EXPECT_EQ(doc->nodes[0].mesh, 2);
 	EXPECT_TRUE(SameJson(R"({"asset":{"version":"2.0"},"nodes":[{"name":"b","mesh":2,"extras":{"b":2}}]})", Written(*doc)));
@@ -415,7 +442,7 @@ TEST(FxGltfCore, ADocumentThatCannotBeNamedIsNotSaved)
 TEST(FxGltfCore, ANormalTexturesScaleRoundTrips)
 {
 	auto const doc = ParseWith(R"("materials":[{"normalTexture":{"index":0,"scale":0.5}}])");
-	ASSERT_TRUE(doc.has_value()) << doc.error().what;
+	ASSERT_TRUE(doc.has_value()) << doc.why;
 	EXPECT_EQ(doc->materials[0].normalTexture.scale, 0.5f);
 	EXPECT_TRUE(SameJson(R"({"asset":{"version":"2.0"},"materials":[{"normalTexture":{"index":0,"scale":0.5}}]})", Written(*doc)));
 }

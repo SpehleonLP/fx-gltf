@@ -327,7 +327,8 @@ struct ExtensionsAndExtras
 #define EE_v(x) EE_t(x) std::vector<Pair<Extensions::x, Extras::x>>
 
 	// Both read or write every scope and report every problem in `record`; false when there was one.
-	// Unpack throws on an extension the document requires and nothing here knows.
+	// An index Unpack decodes names something in `doc` (an optional one may be -1), or it is a problem;
+	// so is an extension the document requires and nothing here knows.
 	[[nodiscard]] bool Pack(fx::gltf::Document & doc, load_record& record) const;
 	[[nodiscard]] bool Unpack(gltf::Document const& doc, load_record& record);
 
