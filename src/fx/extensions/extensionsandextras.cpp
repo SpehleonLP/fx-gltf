@@ -242,8 +242,8 @@ void to_json(nlohmann::json & json, RinTinTin const& db);
 
 namespace Rhi
 {
-void from_json(const nlohmann::json & json, ComponentMapping & db);
-void to_json(nlohmann::json & json, ComponentMapping const& db);
+void from_json(const nlohmann::json & json, swizzle & db);
+void to_json(nlohmann::json & json, swizzle const& db);
 }
 
 namespace Extensions

@@ -1,6 +1,6 @@
 #ifndef KRE_DDS_H
 #define KRE_DDS_H
-#include "RHI/rhi_pod.h"
+#include <rhi/rhi_types.h>
 #include <nlohmann/json.hpp>
 #include <cstdint>
 #include <optional>
@@ -33,7 +33,7 @@ struct texture_dds
 	//	two-channel remap" and is a different instruction from absence, where that
 	//	remap is exactly what the asset was cooked to expect. Value alone cannot
 	//	carry that distinction, so presence is carried separately.
-	std::optional<Rhi::ComponentMapping> swizzle;
+	std::optional<Rhi::swizzle> swizzle;
 
 	bool empty() const { return source == -1; }
 
@@ -62,7 +62,7 @@ void from_json(nlohmann::json const& json, texture_dds & db);
 
 // nullopt on anything not a well-formed [01rgbaRGBA]{3,4} mask; shared with the
 // gltf sidecar parser so the permutation grammar has one implementation.
-std::optional<Rhi::ComponentMapping> ParseMask(std::string_view mask);
+std::optional<Rhi::swizzle> ParseMask(std::string_view mask);
 
 }
 

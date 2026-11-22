@@ -468,9 +468,9 @@ TEST(EeRoundTrip, InHouseExtensionWireNamesRoundTrip)
 	// KRE_texture_dds — non-identity swizzle, so WriteField's default-omit
 	// doesn't skip it.
 	ee.textures[0].extensions.dds.source  = 0;
-	ee.textures[0].extensions.dds.swizzle = Rhi::ComponentMapping{
-		Rhi::ComponentSwizzle::G, Rhi::ComponentSwizzle::R,
-		Rhi::ComponentSwizzle::B, Rhi::ComponentSwizzle::A };
+	ee.textures[0].extensions.dds.swizzle = Rhi::swizzle{
+		Rhi::SwizzleChannel::Green, Rhi::SwizzleChannel::Red,
+		Rhi::SwizzleChannel::Blue, Rhi::SwizzleChannel::Alpha };
 
 	// KRE_rintintin
 	KRE::RinTinTin::Metrics metrics{};
@@ -503,10 +503,10 @@ TEST(EeRoundTrip, InHouseExtensionWireNamesRoundTrip)
 
 	ASSERT_EQ(ee2.textures.size(), 1u);
 	ASSERT_TRUE(ee2.textures[0].extensions.dds.swizzle.has_value());
-	EXPECT_EQ(ee2.textures[0].extensions.dds.swizzle->r, Rhi::ComponentSwizzle::G);
-	EXPECT_EQ(ee2.textures[0].extensions.dds.swizzle->g, Rhi::ComponentSwizzle::R);
-	EXPECT_EQ(ee2.textures[0].extensions.dds.swizzle->b, Rhi::ComponentSwizzle::B);
-	EXPECT_EQ(ee2.textures[0].extensions.dds.swizzle->a, Rhi::ComponentSwizzle::A);
+	EXPECT_EQ(ee2.textures[0].extensions.dds.swizzle->red, Rhi::SwizzleChannel::Green);
+	EXPECT_EQ(ee2.textures[0].extensions.dds.swizzle->green, Rhi::SwizzleChannel::Red);
+	EXPECT_EQ(ee2.textures[0].extensions.dds.swizzle->blue, Rhi::SwizzleChannel::Blue);
+	EXPECT_EQ(ee2.textures[0].extensions.dds.swizzle->alpha, Rhi::SwizzleChannel::Alpha);
 
 	ASSERT_EQ(ee2.nodes.size(), 1u);
 	ASSERT_EQ(ee2.nodes[0].extensions.rintintin.metrics.size(), 1u);
@@ -528,7 +528,7 @@ TEST(EeRoundTrip, ExplicitIdentitySwizzleSurvivesTheWire)
 
 	//	texture 0 authored identity; texture 1 authored nothing at all.
 	ee.textures[0].extensions.dds.source  = 0;
-	ee.textures[0].extensions.dds.swizzle = Rhi::ComponentMapping{};
+	ee.textures[0].extensions.dds.swizzle = Rhi::swizzle{};
 	ee.textures[1].extensions.dds.source  = 0;
 
 	ee.Pack(doc);
@@ -560,7 +560,7 @@ TEST(EeRoundTrip, ExplicitIdentitySwizzleSurvivesTheWire)
 	ASSERT_EQ(ee2.textures.size(), 2u);
 	ASSERT_TRUE(ee2.textures[0].extensions.dds.swizzle.has_value())
 		<< "the authored identity came back as 'no mask'";
-	EXPECT_EQ(*ee2.textures[0].extensions.dds.swizzle, Rhi::ComponentMapping{});
+	EXPECT_EQ(*ee2.textures[0].extensions.dds.swizzle, Rhi::swizzle{});
 	EXPECT_FALSE(ee2.textures[1].extensions.dds.swizzle.has_value());
 }
 

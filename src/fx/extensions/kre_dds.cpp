@@ -82,32 +82,32 @@ namespace {
 //	One char per output channel, in r,g,b,a order. Upper and lower case are the
 //	same source channel: the mask is a permutation, not a case-sensitive token,
 //	and authored files use both spellings.
-char SwizzleToChar(Rhi::ComponentSwizzle s)
+char SwizzleToChar(Rhi::SwizzleChannel s)
 {
 	switch(s)
 	{
-	case Rhi::ComponentSwizzle::Zero: return '0';
-	case Rhi::ComponentSwizzle::One:  return '1';
-	case Rhi::ComponentSwizzle::R:    return 'r';
-	case Rhi::ComponentSwizzle::G:    return 'g';
-	case Rhi::ComponentSwizzle::B:    return 'b';
-	case Rhi::ComponentSwizzle::A:    return 'a';
+	case Rhi::SwizzleChannel::Zero: return '0';
+	case Rhi::SwizzleChannel::One:  return '1';
+	case Rhi::SwizzleChannel::Red:    return 'r';
+	case Rhi::SwizzleChannel::Green:    return 'g';
+	case Rhi::SwizzleChannel::Blue:    return 'b';
+	case Rhi::SwizzleChannel::Alpha:    return 'a';
 	}
 	return 'r';
 }
 
 //	Returns false for anything outside the alphabet so the caller can report the
 //	offending mask rather than silently substituting a channel.
-bool CharToSwizzle(char c, Rhi::ComponentSwizzle& out)
+bool CharToSwizzle(char c, Rhi::SwizzleChannel& out)
 {
 	switch(c)
 	{
-	case '0':           out = Rhi::ComponentSwizzle::Zero; return true;
-	case '1':           out = Rhi::ComponentSwizzle::One;  return true;
-	case 'r': case 'R': out = Rhi::ComponentSwizzle::R;    return true;
-	case 'g': case 'G': out = Rhi::ComponentSwizzle::G;    return true;
-	case 'b': case 'B': out = Rhi::ComponentSwizzle::B;    return true;
-	case 'a': case 'A': out = Rhi::ComponentSwizzle::A;    return true;
+	case '0':           out = Rhi::SwizzleChannel::Zero; return true;
+	case '1':           out = Rhi::SwizzleChannel::One;  return true;
+	case 'r': case 'R': out = Rhi::SwizzleChannel::Red;    return true;
+	case 'g': case 'G': out = Rhi::SwizzleChannel::Green;    return true;
+	case 'b': case 'B': out = Rhi::SwizzleChannel::Blue;    return true;
+	case 'a': case 'A': out = Rhi::SwizzleChannel::Alpha;    return true;
 	default: return false;
 	}
 }
@@ -120,7 +120,7 @@ namespace KRE
 //	Exposed rather than folded into Rhi::from_json: the sidecar parser needs the
 //	same spelling with a real error on failure, and a second implementation of a
 //	permutation parser is exactly how two spellings drift apart.
-std::optional<Rhi::ComponentMapping> ParseMask(std::string_view mask)
+std::optional<Rhi::swizzle> ParseMask(std::string_view mask)
 {
 	std::string s(mask);
 
@@ -131,9 +131,9 @@ std::optional<Rhi::ComponentMapping> ParseMask(std::string_view mask)
 	if(s.size() != 4)
 		return std::nullopt;
 
-	Rhi::ComponentMapping out;
-	if(!CharToSwizzle(s[0], out.r) || !CharToSwizzle(s[1], out.g)
-	|| !CharToSwizzle(s[2], out.b) || !CharToSwizzle(s[3], out.a))
+	Rhi::swizzle out;
+	if(!CharToSwizzle(s[0], out.red) || !CharToSwizzle(s[1], out.green)
+	|| !CharToSwizzle(s[2], out.blue) || !CharToSwizzle(s[3], out.alpha))
 		return std::nullopt;
 
 	return out;
@@ -141,20 +141,20 @@ std::optional<Rhi::ComponentMapping> ParseMask(std::string_view mask)
 
 }  // namespace KRE
 
-// to_json/from_json for Rhi::ComponentMapping live in Rhi's own namespace -- ADL
-// resolves them from that namespace, not from KRE, since ComponentMapping is a
+// to_json/from_json for Rhi::swizzle live in Rhi's own namespace -- ADL
+// resolves them from that namespace, not from KRE, since swizzle is a
 // Rhi type. KRE::texture_dds::swizzle serializes through these transitively.
 namespace Rhi
 {
 
-void to_json(nlohmann::json& json, ComponentMapping const& db)
+void to_json(nlohmann::json& json, swizzle const& db)
 {
-	char buf[5] = { SwizzleToChar(db.r), SwizzleToChar(db.g),
-	                SwizzleToChar(db.b), SwizzleToChar(db.a), 0 };
+	char buf[5] = { SwizzleToChar(db.red), SwizzleToChar(db.green),
+	                SwizzleToChar(db.blue), SwizzleToChar(db.alpha), 0 };
 	json = std::string(buf);
 }
 
-void from_json(nlohmann::json const& json, ComponentMapping& db)
+void from_json(nlohmann::json const& json, swizzle& db)
 {
 	//	A malformed mask keeps the identity rather than guessing which channels
 	//	the author meant. The repackager rejects the file before it can be
@@ -172,7 +172,7 @@ void from_json(nlohmann::json const& json, ComponentMapping& db)
 	//	material reads them.
 	LOG_F(WARNING, "swizzle mask \"%s\" is not a [01rgbaRGBA]{3,4} permutation; "
 	      "using the identity mapping", mask.c_str());
-	db = ComponentMapping{};
+	db = swizzle{};
 }
 
 }  // namespace Rhi
