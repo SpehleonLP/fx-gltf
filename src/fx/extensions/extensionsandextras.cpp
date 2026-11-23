@@ -672,6 +672,28 @@ bool ValidateIndices(fx::gltf::Document const& doc, fx::ExtensionsAndExtras cons
 			ee.scenes[i].extensions.iblLightIndex, held.iblLights.size(), "image-based lights");
 	}
 
+	// A light's specular map is a cube per mip level: six faces, each one of the document's images.
+	// Each level is held: a path points at its parent, which a temporary would not outlive.
+	document_path const documentExtensions = kDocumentRoot("extensions");
+	document_path const iblExtension = documentExtensions("EXT_lights_image_based");
+	for(size_t i = 0; i < held.iblLights.size(); ++i)
+	{
+		document_path const light = iblExtension("lights", i);
+		auto const& mips = held.iblLights[i].specularImages;
+		for(size_t m = 0; m < mips.size(); ++m)
+		{
+			document_path const mip = light("specularImages", m);
+			if(mips[m].size() != 6)
+			{
+				report.Fail(mip, std::format("has {} faces, a cube map has 6", mips[m].size()));
+			}
+			for(size_t f = 0; f < mips[m].size(); ++f)
+			{
+				report.Required(mip(nullptr, f), mips[m][f], doc.images.size(), "images");
+			}
+		}
+	}
+
 	for(size_t i = 0; i < ee.animations.size(); ++i)
 	{
 		document_path const animation = kDocumentRoot("animations", i);

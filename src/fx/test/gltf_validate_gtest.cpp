@@ -681,6 +681,7 @@ fx::gltf::raw_extras & PrimitiveScope(Document & doc) { return doc.meshes[1].pri
 fx::gltf::raw_extras & NodeScope(Document & doc) { return doc.nodes[4].extensionsAndExtras; }
 fx::gltf::raw_extras & SceneScope(Document & doc) { return doc.scenes[1].extensionsAndExtras; }
 fx::gltf::raw_extras & AnimationScope(Document & doc) { return doc.animations[1].extensionsAndExtras; }
+fx::gltf::raw_extras & DocumentScope(Document & doc) { return doc.extensionsAndExtras; }
 
 // Good() has two textures, images, materials, meshes and skins of two joints, and five nodes. The document's
 // own extensions, unless a row replaces them, name two variants and one light of either kind.
@@ -721,6 +722,8 @@ extension_row const kExtensionRows[] = {
 	{ "nodes/[4]/extensions/MSFT_lod/ids/[0]", false, R"({"MSFT_lod":{"ids":[%d]}})", NodeScope, 5 },
 	{ "nodes/[4]/extensions/EXT_mesh_gpu_instancing/attributes/SCALE", false, R"({"EXT_mesh_gpu_instancing":{"attributes":{"SCALE":%d}}})", NodeScope, 16 },
 	{ "scenes/[1]/extensions/EXT_lights_image_based/light", true, R"({"EXT_lights_image_based":{"light":%d}})", SceneScope, 1 },
+	{ "extensions/EXT_lights_image_based/lights/[0]/specularImages/[1]/[5]", false,
+		R"({"EXT_lights_image_based":{"lights":[{"specularImages":[[0,1,0,1,0,1],[0,1,0,1,0,%d]]}]}})", DocumentScope, 2 },
 	{ "animations/[1]/extensions/KRE_root_motion/residual/input", false, R"({"KRE_root_motion":{"residual":{"input":%d,"output":6}}})", AnimationScope, 16, false, kTimes },
 	{ "animations/[1]/extensions/KRE_root_motion/residual/output", false, R"({"KRE_root_motion":{"residual":{"input":5,"output":%d}}})", AnimationScope, 16, false, kMoves },
 	{ "animations/[1]/extensions/KRE_root_motion/residual/target_node", true, R"({"KRE_root_motion":{"residual":{"target_node":%d}}})", AnimationScope, 5 },
@@ -750,6 +753,29 @@ TEST(GltfValidate, EveryIndexUnpackDecodesIsInRangeOrItsSentinel)
 			EXPECT_EQ(ee.Unpack(doc, record), good) << value << "\n" << FormatLoadRecord(record);
 			EXPECT_EQ(Reports(record, row.path), !good) << value << "\n" << FormatLoadRecord(record);
 		}
+	}
+}
+
+// EXT_lights_image_based: each mip level of a specular map is a cube, so it names six images.
+TEST(GltfValidate, AnImageBasedLightsMipLevelHasSixFaces)
+{
+	for (int const faces : { 0, 1, 5, 6, 7 })
+	{
+		SCOPED_TRACE(faces);
+		std::string level;
+		for (int f = 0; f < faces; ++f)
+		{
+			level += (f ? ",1" : "1");
+		}
+		Document doc = Good();
+		doc.extensionsAndExtras.extensions = SchemaRaw::Raw(
+			R"({"EXT_lights_image_based":{"lights":[{"specularImages":[[0,0,0,0,0,0],[%s]]}]}})", level.c_str());
+		load_record record;
+		fx::ExtensionsAndExtras ee;
+		EXPECT_EQ(ee.Unpack(doc, record), faces == 6) << FormatLoadRecord(record);
+		EXPECT_EQ(record.validation.size(), faces == 6 ? 0u : 1u) << FormatLoadRecord(record);
+		EXPECT_EQ(Reports(record, "extensions/EXT_lights_image_based/lights/[0]/specularImages/[1]"), faces != 6)
+			<< FormatLoadRecord(record);
 	}
 }
 
