@@ -172,7 +172,7 @@ const Set kMeshSet{ k_meshFields, &kDefault<Mesh>, "mesh", UnknownKeys::Ignore }
 static const Schema::Field k_msftTextureDdsFields[] = {
 	{ .key = "source", .kind = Kind::Int32,
 	  .at = { Schema::Rows<Texture>::Member<&Texture::msftSource>().mut,
-	          Schema::Rows<Texture>::Member<&Texture::dds, &KRE::texture_dds::source>().con },
+	          [](void const* o) -> void const* { return &static_cast<Texture const*>(o)->dds.source; } },
 	  .required = true },
 };
 static const Set k_msftTextureDdsSet{ k_msftTextureDdsFields, &kDefault<Texture>, "MSFT_texture_dds", UnknownKeys::Ignore,
