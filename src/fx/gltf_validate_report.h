@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <format>
 #include <iterator>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -108,5 +109,10 @@ private:
 	load_record & m_record;
 	size_t m_breaks{0};
 };
+
+// The indices of the tables a sprite document shares with glTF: each image's bufferView, each
+// texture's sampler and source, each material's five core texture slots. Validate runs it over a
+// Document; ValidateTextureIndices over a document Validate cannot take.
+void TextureTables(DocumentBase const& doc, std::span<Material const> materials, validation_report & report);
 
 }

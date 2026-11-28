@@ -101,9 +101,7 @@ public:
 		Buffers();
 		Views();
 		Accessors();
-		Images();
-		Textures();
-		Materials();
+		TextureTables(m_doc, m_doc.materials, m_report);
 		Pairings();
 		Meshes();
 		Nodes();
@@ -325,45 +323,6 @@ private:
 		}
 		m_largest[index] = largest;
 		return largest;
-	}
-
-	void Images()
-	{
-		for (size_t i = 0; i < m_doc.images.size(); ++i)
-		{
-			document_path const at = kDocumentRoot("images", i);
-			m_report.Optional(at("bufferView"), m_doc.images[i].bufferView, m_doc.bufferViews.size(), "bufferViews");
-		}
-	}
-
-	void Textures()
-	{
-		for (size_t i = 0; i < m_doc.textures.size(); ++i)
-		{
-			document_path const at = kDocumentRoot("textures", i);
-			m_report.Optional(at("sampler"), m_doc.textures[i].sampler, m_doc.samplers.size(), "samplers");
-			m_report.Optional(at("source"), m_doc.textures[i].source, m_doc.images.size(), "images");
-		}
-	}
-
-	void Materials()
-	{
-		for (size_t i = 0; i < m_doc.materials.size(); ++i)
-		{
-			document_path const at = kDocumentRoot("materials", i);
-			document_path const pbr = at("pbrMetallicRoughness");
-			Material const& material = m_doc.materials[i];
-			TextureInfo(at, "normalTexture", material.normalTexture.index);
-			TextureInfo(at, "occlusionTexture", material.occlusionTexture.index);
-			TextureInfo(at, "emissiveTexture", material.emissiveTexture.index);
-			TextureInfo(pbr, "baseColorTexture", material.pbrMetallicRoughness.baseColorTexture.index);
-			TextureInfo(pbr, "metallicRoughnessTexture", material.pbrMetallicRoughness.metallicRoughnessTexture.index);
-		}
-	}
-
-	void TextureInfo(document_path const& parent, char const* key, int64_t index)
-	{
-		m_report.Optional(parent(key)("index"), index, m_doc.textures.size(), "textures");
 	}
 
 	// A joint number is a place in the joints of whichever skin a node pairs the mesh with, so a mesh's
@@ -697,6 +656,35 @@ private:
 	std::vector<int64_t> m_skins;                   // one per mesh: the smallest a node pairs it with, or -1
 };
 
+}
+
+void TextureTables(DocumentBase const& doc, std::span<Material const> materials, validation_report & report)
+{
+	for (size_t i = 0; i < doc.images.size(); ++i)
+	{
+		report.Optional(kDocumentRoot("images", i)("bufferView"), doc.images[i].bufferView, doc.bufferViews.size(), "bufferViews");
+	}
+	for (size_t i = 0; i < doc.textures.size(); ++i)
+	{
+		document_path const at = kDocumentRoot("textures", i);
+		report.Optional(at("sampler"), doc.textures[i].sampler, doc.samplers.size(), "samplers");
+		report.Optional(at("source"), doc.textures[i].source, doc.images.size(), "images");
+	}
+	auto const texture = [&](document_path const& parent, char const* key, int64_t index)
+	{
+		report.Optional(parent(key)("index"), index, doc.textures.size(), "textures");
+	};
+	for (size_t i = 0; i < materials.size(); ++i)
+	{
+		document_path const at = kDocumentRoot("materials", i);
+		document_path const pbr = at("pbrMetallicRoughness");
+		Material const& material = materials[i];
+		texture(at, "normalTexture", material.normalTexture.index);
+		texture(at, "occlusionTexture", material.occlusionTexture.index);
+		texture(at, "emissiveTexture", material.emissiveTexture.index);
+		texture(pbr, "baseColorTexture", material.pbrMetallicRoughness.baseColorTexture.index);
+		texture(pbr, "metallicRoughnessTexture", material.pbrMetallicRoughness.metallicRoughnessTexture.index);
+	}
 }
 
 bool Validate(Document const& doc, buffer_bytes bytes, load_record & record)

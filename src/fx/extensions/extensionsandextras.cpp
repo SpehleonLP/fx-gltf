@@ -557,6 +557,43 @@ void Residual(fx::gltf::validation_report & report, fx::gltf::document_path cons
 	}
 }
 
+// The texture indices material i's extensions name, held against a document of `textures` textures.
+void MaterialTextures(fx::gltf::validation_report & report, size_t i, Extensions::Material const& it, size_t textures)
+{
+	using fx::gltf::document_path;
+	document_path const material = fx::gltf::kDocumentRoot("materials", i);
+	document_path const at = material("extensions");
+	auto const texture = [&](document_path const& extension, char const* key, int32_t index)
+	{
+		report.Optional(extension(key)("index"), index, textures, "textures");
+	};
+	texture(at("KHR_materials_pbrSpecularGlossiness"), "diffuseTexture", it.pbrSpecularGlossiness.diffuseTexture.index);
+	texture(at("KHR_materials_pbrSpecularGlossiness"), "specularGlossinessTexture", it.pbrSpecularGlossiness.specularGlossinessTexture.index);
+	texture(at("KHR_materials_clearcoat"), "clearcoatTexture", it.clearcoat.clearcoatTexture.index);
+	texture(at("KHR_materials_clearcoat"), "clearcoatRoughnessTexture", it.clearcoat.clearcoatRoughnessTexture.index);
+	texture(at("KHR_materials_clearcoat"), "clearcoatNormalTexture", it.clearcoat.clearcoatNormalTexture.index);
+	texture(at("KHR_materials_sheen"), "sheenColorTexture", it.sheen.sheenColorTexture.index);
+	texture(at("KHR_materials_sheen"), "sheenRoughnessTexture", it.sheen.sheenRoughnessTexture.index);
+	texture(at("KHR_materials_specular"), "specularTexture", it.specular.texture.index);
+	texture(at("KHR_materials_specular"), "specularColorTexture", it.specular.colorTexture.index);
+	texture(at("KHR_materials_anisotropy"), "anisotropyTexture", it.anisotropy.anisotropyTexture.index);
+	texture(at("KHR_materials_iridescence"), "iridescenceTexture", it.iridescence.iridescenceTexture.index);
+	texture(at("KHR_materials_iridescence"), "iridescenceThicknessTexture", it.iridescence.iridescenceThicknessTexture.index);
+	texture(at("KHR_materials_transmission"), "transmissionTexture", it.transmission.transmissionTexture.index);
+	texture(at("KHR_materials_volume"), "thicknessTexture", it.volume.thicknessTexture.index);
+	texture(at("KHR_materials_diffuse_transmission"), "diffuseTransmissionTexture", it.diffuseTransmission.diffuseTransmissionTexture.index);
+	texture(at("KHR_materials_diffuse_transmission"), "diffuseTransmissionColorTexture", it.diffuseTransmission.diffuseTransmissionColorTexture.index);
+	texture(at("KRE_materials_lobes")("sheen"), "colorTexture", it.lobes.sheen.legacyColorTexture.index);
+	texture(at("KRE_materials_lobes")("sheen"), "roughnessTexture", it.lobes.sheen.legacyRoughnessTexture.index);
+}
+
+// The image texture i's DDS extension names, either extension's, which the read has made one.
+void TextureSource(fx::gltf::validation_report & report, size_t i, Extensions::Texture const& it, size_t images)
+{
+	report.Optional(fx::gltf::kDocumentRoot("textures", i)("extensions")("KRE_texture_dds")("source"),
+		it.dds.source, images, "images");
+}
+
 // Every index the typed structs name, held against the document they were read from: what Validate is
 // to the document's own.
 bool ValidateIndices(fx::gltf::Document const& doc, fx::ExtensionsAndExtras const& ee, load_record & record)
@@ -566,40 +603,13 @@ bool ValidateIndices(fx::gltf::Document const& doc, fx::ExtensionsAndExtras cons
 	fx::gltf::validation_report report(record);
 	Extensions::Document const& held = ee.document.extensions;
 
-	auto const texture = [&](document_path const& extension, char const* key, int32_t index)
-	{
-		report.Optional(extension(key)("index"), index, doc.textures.size(), "textures");
-	};
 	for(size_t i = 0; i < ee.materials.size(); ++i)
 	{
-		document_path const material = kDocumentRoot("materials", i);
-		document_path const at = material("extensions");
-		Extensions::Material const& it = ee.materials[i].extensions;
-		texture(at("KHR_materials_pbrSpecularGlossiness"), "diffuseTexture", it.pbrSpecularGlossiness.diffuseTexture.index);
-		texture(at("KHR_materials_pbrSpecularGlossiness"), "specularGlossinessTexture", it.pbrSpecularGlossiness.specularGlossinessTexture.index);
-		texture(at("KHR_materials_clearcoat"), "clearcoatTexture", it.clearcoat.clearcoatTexture.index);
-		texture(at("KHR_materials_clearcoat"), "clearcoatRoughnessTexture", it.clearcoat.clearcoatRoughnessTexture.index);
-		texture(at("KHR_materials_clearcoat"), "clearcoatNormalTexture", it.clearcoat.clearcoatNormalTexture.index);
-		texture(at("KHR_materials_sheen"), "sheenColorTexture", it.sheen.sheenColorTexture.index);
-		texture(at("KHR_materials_sheen"), "sheenRoughnessTexture", it.sheen.sheenRoughnessTexture.index);
-		texture(at("KHR_materials_specular"), "specularTexture", it.specular.texture.index);
-		texture(at("KHR_materials_specular"), "specularColorTexture", it.specular.colorTexture.index);
-		texture(at("KHR_materials_anisotropy"), "anisotropyTexture", it.anisotropy.anisotropyTexture.index);
-		texture(at("KHR_materials_iridescence"), "iridescenceTexture", it.iridescence.iridescenceTexture.index);
-		texture(at("KHR_materials_iridescence"), "iridescenceThicknessTexture", it.iridescence.iridescenceThicknessTexture.index);
-		texture(at("KHR_materials_transmission"), "transmissionTexture", it.transmission.transmissionTexture.index);
-		texture(at("KHR_materials_volume"), "thicknessTexture", it.volume.thicknessTexture.index);
-		texture(at("KHR_materials_diffuse_transmission"), "diffuseTransmissionTexture", it.diffuseTransmission.diffuseTransmissionTexture.index);
-		texture(at("KHR_materials_diffuse_transmission"), "diffuseTransmissionColorTexture", it.diffuseTransmission.diffuseTransmissionColorTexture.index);
-		texture(at("KRE_materials_lobes")("sheen"), "colorTexture", it.lobes.sheen.legacyColorTexture.index);
-		texture(at("KRE_materials_lobes")("sheen"), "roughnessTexture", it.lobes.sheen.legacyRoughnessTexture.index);
+		MaterialTextures(report, i, ee.materials[i].extensions, doc.textures.size());
 	}
-
 	for(size_t i = 0; i < ee.textures.size(); ++i)
 	{
-		// Either extension's, which the read has made one.
-		report.Optional(kDocumentRoot("textures", i)("extensions")("KRE_texture_dds")("source"),
-			ee.textures[i].extensions.dds.source, doc.images.size(), "images");
+		TextureSource(report, i, ee.textures[i].extensions, doc.images.size());
 	}
 
 	for(size_t i = 0; i < ee.meshes.size(); ++i)
@@ -711,6 +721,32 @@ bool ValidateIndices(fx::gltf::Document const& doc, fx::ExtensionsAndExtras cons
 bool fx::ReadHeld(Schema::raw_value const& held, void* out, Set const& set, load_record& record, std::span<const std::string> path)
 {
 	return !yyjson_mut_is_obj(held.root()) || Schema::ReadTree(held, out, set, record, path);
+}
+
+bool fx::ValidateTextureIndices(fx::gltf::DocumentBase const& doc, std::span<fx::gltf::Material const> materials, load_record& record)
+{
+	fx::gltf::validation_report report(record);
+	fx::gltf::TextureTables(doc, materials, report);
+	//	A scope that does not read is its own reader's to report, where that reader meets it (the
+	//	material and the texture loaders), so its problems go to a record nobody formats.
+	load_record unread;
+	for(size_t i = 0; i < materials.size(); ++i)
+	{
+		Extensions::Material held;
+		if(ReadHeld(materials[i].extensionsAndExtras.extensions, &held, Extensions::kMaterialSet, unread))
+		{
+			MaterialTextures(report, i, held, doc.textures.size());
+		}
+	}
+	for(size_t i = 0; i < doc.textures.size(); ++i)
+	{
+		Extensions::Texture held;
+		if(ReadHeld(doc.textures[i].extensionsAndExtras.extensions, &held, Extensions::kTextureSet, unread))
+		{
+			TextureSource(report, i, held, doc.images.size());
+		}
+	}
+	return report.Finish();
 }
 
 bool fx::ExtensionsAndExtras::Pack(fx::gltf::Document & doc, load_record& record) const
