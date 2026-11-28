@@ -110,9 +110,8 @@ private:
 	size_t m_breaks{0};
 };
 
-// The indices of the tables a sprite document shares with glTF: each image's bufferView, each
-// texture's sampler and source, each material's five core texture slots. Validate runs it over a
-// Document; ValidateTextureIndices over a document Validate cannot take.
-void TextureTables(DocumentBase const& doc, std::span<Material const> materials, validation_report & report);
+// Each material's five core texture slots, against a document of `textures` textures. Validate runs it
+// over a Document; ValidateTextureIndices over a document Validate cannot take.
+void MaterialTextureIndices(std::span<Material const> materials, size_t textures, validation_report & report);
 
 }

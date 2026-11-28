@@ -310,9 +310,10 @@ namespace fx
 
 bool IsFamiliarExtension(std::string_view name);
 
-// Every index a sprite-shaped document's images, textures and materials name, extension slots
-// included: what Validate and Unpack check of those tables, for a document that is no
-// gltf::Document. Every break is an Error in `record.validation`; false when there was one.
+// Every texture index a sprite-shaped document's materials name and every image index its textures'
+// extensions name, extension slots included: what Validate and Unpack check of those tables beyond
+// ValidateBase, for a document that is no gltf::Document. Every break is an Error in
+// `record.validation`; false when there was one.
 [[nodiscard]] bool ValidateTextureIndices(fx::gltf::DocumentBase const& doc, std::span<fx::gltf::Material const> materials, load_record& record);
 
 struct ExtensionsAndExtras

@@ -86,38 +86,32 @@ bool HasShape(std::string_view name, Type type, bool morph)
 	return true;
 }
 
-// Every pass reads past what an earlier one refused: each looks an index up for itself and leaves a
-// bad one to the pass whose rule it breaks.
-class validator
+template <typename T>
+T const* At(std::vector<T> const& array, int64_t index)
+{
+	return index >= 0 && uint64_t(index) < array.size() ? &array[size_t(index)] : nullptr;
+}
+
+// The passes over the tables every glTF-family document shares (DocumentBase). Every pass reads past
+// what an earlier one refused: each looks an index up for itself and leaves a bad one to the pass whose
+// rule it breaks.
+class base_validator
 {
 public:
-	validator(Document const& doc, buffer_bytes bytes, load_record & record)
-		: m_doc(doc), m_hasBytes(bytes == buffer_bytes::Loaded), m_report(record)
+	base_validator(DocumentBase const& doc, buffer_bytes bytes, validation_report & report)
+		: m_doc(doc), m_hasBytes(bytes == buffer_bytes::Loaded), m_report(report)
 	{
 	}
 
-	bool Run()
+	void Run()
 	{
 		Buffers();
 		Views();
 		Accessors();
-		TextureTables(m_doc, m_doc.materials, m_report);
-		Pairings();
-		Meshes();
-		Nodes();
-		Scenes();
-		Skins();
-		Animations();
-		return m_report.Finish();
+		Textures();
 	}
 
 private:
-	template <typename T>
-	static T const* At(std::vector<T> const& array, int64_t index)
-	{
-		return index >= 0 && uint64_t(index) < array.size() ? &array[size_t(index)] : nullptr;
-	}
-
 	// `size` bytes at `offset` of view `index`, null when they are not there to read.
 	std::byte const* Bytes(int64_t index, uint64_t offset, uint64_t size) const
 	{
@@ -284,6 +278,7 @@ private:
 		}
 	}
 
+public:
 	// The largest value an accessor of unsigned values holds, none when it has no elements or its bytes
 	// are not there. The readers differ in whether they substitute a sparse accessor's values, so both
 	// what it stores and what it substitutes count. Read once for however many uses an accessor has.
@@ -324,6 +319,53 @@ private:
 		m_largest[index] = largest;
 		return largest;
 	}
+
+private:
+
+	void Textures()
+	{
+		for (size_t i = 0; i < m_doc.images.size(); ++i)
+		{
+			m_report.Optional(kDocumentRoot("images", i)("bufferView"), m_doc.images[i].bufferView, m_doc.bufferViews.size(), "bufferViews");
+		}
+		for (size_t i = 0; i < m_doc.textures.size(); ++i)
+		{
+			document_path const at = kDocumentRoot("textures", i);
+			m_report.Optional(at("sampler"), m_doc.textures[i].sampler, m_doc.samplers.size(), "samplers");
+			m_report.Optional(at("source"), m_doc.textures[i].source, m_doc.images.size(), "images");
+		}
+	}
+
+	DocumentBase const& m_doc;
+	bool m_hasBytes;
+	validation_report & m_report;
+	std::vector<std::optional<uint32_t>> m_largest; // one per accessor, filled where it is asked for
+};
+
+// The passes over what a gltf::Document adds to the shared tables.
+class validator
+{
+public:
+	validator(Document const& doc, buffer_bytes bytes, load_record & record)
+		: m_doc(doc), m_report(record), m_base(doc, bytes, m_report)
+	{
+	}
+
+	bool Run()
+	{
+		m_base.Run();
+		MaterialTextureIndices(m_doc.materials, m_doc.textures.size(), m_report);
+		Pairings();
+		Meshes();
+		Nodes();
+		Scenes();
+		Skins();
+		Animations();
+		return m_report.Finish();
+	}
+
+private:
+	std::optional<uint32_t> Largest(size_t index) { return m_base.Largest(index); }
 
 	// A joint number is a place in the joints of whichever skin a node pairs the mesh with, so a mesh's
 	// are held against the smallest of them.
@@ -650,29 +692,18 @@ private:
 	}
 
 	Document const& m_doc;
-	bool m_hasBytes;
 	validation_report m_report;
-	std::vector<std::optional<uint32_t>> m_largest; // one per accessor, filled where it is asked for
-	std::vector<int64_t> m_skins;                   // one per mesh: the smallest a node pairs it with, or -1
+	base_validator m_base;          // after m_report, whose record it writes
+	std::vector<int64_t> m_skins;   // one per mesh: the smallest a node pairs it with, or -1
 };
 
 }
 
-void TextureTables(DocumentBase const& doc, std::span<Material const> materials, validation_report & report)
+void MaterialTextureIndices(std::span<Material const> materials, size_t textures, validation_report & report)
 {
-	for (size_t i = 0; i < doc.images.size(); ++i)
-	{
-		report.Optional(kDocumentRoot("images", i)("bufferView"), doc.images[i].bufferView, doc.bufferViews.size(), "bufferViews");
-	}
-	for (size_t i = 0; i < doc.textures.size(); ++i)
-	{
-		document_path const at = kDocumentRoot("textures", i);
-		report.Optional(at("sampler"), doc.textures[i].sampler, doc.samplers.size(), "samplers");
-		report.Optional(at("source"), doc.textures[i].source, doc.images.size(), "images");
-	}
 	auto const texture = [&](document_path const& parent, char const* key, int64_t index)
 	{
-		report.Optional(parent(key)("index"), index, doc.textures.size(), "textures");
+		report.Optional(parent(key)("index"), index, textures, "textures");
 	};
 	for (size_t i = 0; i < materials.size(); ++i)
 	{
@@ -685,6 +716,13 @@ void TextureTables(DocumentBase const& doc, std::span<Material const> materials,
 		texture(pbr, "baseColorTexture", material.pbrMetallicRoughness.baseColorTexture.index);
 		texture(pbr, "metallicRoughnessTexture", material.pbrMetallicRoughness.metallicRoughnessTexture.index);
 	}
+}
+
+bool ValidateBase(DocumentBase const& doc, buffer_bytes bytes, load_record & record)
+{
+	validation_report report(record);
+	base_validator(doc, bytes, report).Run();
+	return report.Finish();
 }
 
 bool Validate(Document const& doc, buffer_bytes bytes, load_record & record)

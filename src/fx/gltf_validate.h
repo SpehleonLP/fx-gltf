@@ -8,6 +8,7 @@ struct load_record;
 namespace fx::gltf
 {
 
+struct DocumentBase;
 struct Document;
 
 // Whether the buffers' bytes are in the document: the rules about what the bytes say hold only then.
@@ -23,5 +24,12 @@ inline constexpr size_t kMaxValidationEntries = 50;
 // safety, not conformance: what no reader relies on is not looked at. What an extension says is
 // ExtensionsAndExtras::Unpack's to validate.
 [[nodiscard]] bool Validate(Document const& doc, buffer_bytes bytes, load_record & record);
+
+// The part of Validate that holds for the tables every glTF-family document shares (DocumentBase): each
+// buffer's bytes, each bufferView's buffer and extent, each accessor's view, types and extent (sparse
+// included), each image's bufferView, each texture's sampler and source. A loader of a document that is
+// no gltf::Document runs it, so the readers of those tables (GetImageBuffer, GetAttribute) take the
+// indices as they stand. Breaks go in `record.validation` as Validate's do.
+[[nodiscard]] bool ValidateBase(DocumentBase const& doc, buffer_bytes bytes, load_record & record);
 
 }

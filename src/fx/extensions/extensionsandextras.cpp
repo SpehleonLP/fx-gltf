@@ -726,7 +726,7 @@ bool fx::ReadHeld(Schema::raw_value const& held, void* out, Set const& set, load
 bool fx::ValidateTextureIndices(fx::gltf::DocumentBase const& doc, std::span<fx::gltf::Material const> materials, load_record& record)
 {
 	fx::gltf::validation_report report(record);
-	fx::gltf::TextureTables(doc, materials, report);
+	fx::gltf::MaterialTextureIndices(materials, doc.textures.size(), report);
 	//	A scope that does not read is its own reader's to report, where that reader meets it (the
 	//	material and the texture loaders), so its problems go to a record nobody formats.
 	load_record unread;
