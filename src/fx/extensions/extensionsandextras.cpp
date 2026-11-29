@@ -660,11 +660,25 @@ bool ValidateIndices(fx::gltf::Document const& doc, fx::ExtensionsAndExtras cons
 		}
 	}
 
+	// Each node that names an articulation gets its own run of that articulation's stages
+	// (gltf::AgiArticulations::Initialize), indexed by a 16-bit range.
+	constexpr size_t kMaxAgiStages = 65535;
+	size_t agiStages = 0;
 	for(size_t i = 0; i < ee.nodes.size(); ++i)
 	{
 		document_path const node = kDocumentRoot("nodes", i);
 		document_path const at = node("extensions");
 		Extensions::Node const& it = ee.nodes[i].extensions;
+		if(int const articulation = held.AGI_articulations.Find(it.AGI_articulations.articulationName); articulation >= 0)
+		{
+			size_t const before = agiStages;
+			agiStages += held.AGI_articulations.articulations[size_t(articulation)].stages.size();
+			if(before <= kMaxAgiStages && agiStages > kMaxAgiStages)
+			{
+				report.Fail(at("AGI_articulations"), std::format("brings the nodes' articulation stages to {}, past the {} a stage index holds",
+					agiStages, kMaxAgiStages));
+			}
+		}
 		report.Optional(at("KHR_lights_punctual")("light"), it.lightIndex, held.punctualLights.size(), "punctual lights");
 		for(size_t k = 0; k < it.msftLodIds.size(); ++k)
 		{

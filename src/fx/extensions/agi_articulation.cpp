@@ -120,6 +120,22 @@ static const Schema::Field k_nodeArticulationFields[] = {
 };
 const Schema::Set kNodeArticulationSet{ k_nodeArticulationFields, &kDefault<NodeArticulation>, "AGI_articulations", UnknownKeys::Ignore };
 
+int Articulations::Find(std::string_view name) const
+{
+	if(name.empty())
+	{
+		return -1;
+	}
+	for(size_t i = 0; i < articulations.size(); ++i)
+	{
+		if(articulations[i].name == name)
+		{
+			return int(i);
+		}
+	}
+	return -1;
+}
+
 bool Articulations::Articulation::empty() const
 {
 	return stages.empty()

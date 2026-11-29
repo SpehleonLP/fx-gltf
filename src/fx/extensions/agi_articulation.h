@@ -2,6 +2,7 @@
 #define AGI_ARTICULATION_H
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <array>
 #include "fx/raw_extras.h"
@@ -86,6 +87,10 @@ struct Articulations
 	};
 
 	std::vector<Articulation> articulations;
+
+	// The articulation a node's articulationName names: the first with that name, or -1 for an
+	// empty name or one nothing has. The one lookup, so every reader agrees which a node gets.
+	int Find(std::string_view name) const;
 
 	bool empty() const { return articulations.empty(); }
 	bool operator==(Articulations const& it) const
