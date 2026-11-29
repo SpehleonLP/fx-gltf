@@ -55,7 +55,6 @@ bool Reports(load_record const& record, std::string const& path)
 template <typename T>
 int32_t AddView(Document & doc, std::vector<T> const& values)
 {
-	auto const bytes = std::as_bytes(std::span(values));
 	auto & buffer = doc.buffers[0];
 	while (buffer.data.size() % 4)
 	{
@@ -64,8 +63,9 @@ int32_t AddView(Document & doc, std::vector<T> const& values)
 	fx::gltf::BufferView view;
 	view.buffer = 0;
 	view.byteOffset = uint32_t(buffer.data.size());
-	view.byteLength = uint32_t(bytes.size());
-	buffer.data.insert(buffer.data.end(), bytes.begin(), bytes.end());
+	view.byteLength = uint32_t(values.size() * sizeof(T));
+	buffer.data.resize(view.byteOffset + view.byteLength);
+	std::memcpy(buffer.data.data() + view.byteOffset, values.data(), view.byteLength);
 	buffer.byteLength = uint32_t(buffer.data.size());
 	doc.bufferViews.push_back(std::move(view));
 	return int32_t(doc.bufferViews.size()) - 1;
@@ -909,7 +909,7 @@ TEST_F(GltfLoad, EveryLoaderReturnsASafeDocumentOrNone)
 		std::istringstream good(Glb(Chunk(detail::GLBChunkJSON, TriangleText("")) + Chunk(detail::GLBChunkBIN, TriangleBytes(2))));
 		auto triangle = LoadFromBinary(good, dir.string(), record);
 		ASSERT_TRUE(triangle) << FormatLoadRecord(record);
-		triangle->buffers[0].data[40] = std::byte(last);
+		triangle->buffers[0].data[40] = uint8_t(last);
 		std::ostringstream cbor;
 		ASSERT_FALSE(fx::gltf::Save(*triangle, cbor, "", true, true));
 		// A .glb whose buffer is beside it, not in it.

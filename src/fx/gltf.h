@@ -78,9 +78,9 @@ namespace base64
     } // namespace detail
 
 #if defined(FX_GLTF_HAS_CPP_17)
-    bool TryDecode(std::string_view in, std::vector<std::byte> & out);
+    bool TryDecode(std::string_view in, std::vector<uint8_t> & out);
 #else
-    bool TryDecode(std::string const& in, std::vector<std::byte> & out);
+    bool TryDecode(std::string const& in, std::vector<uint8_t> & out);
 #endif
 } // namespace base64
 
@@ -395,7 +395,7 @@ namespace gltf
 
         raw_extras extensionsAndExtras{};
 
-        std::vector<std::byte> data{};
+        std::vector<uint8_t> data{};
 
         bool IsEmbeddedResource() const noexcept;
         void SetEmbeddedResource();
@@ -473,7 +473,7 @@ namespace gltf
         raw_extras extensionsAndExtras{};
 
         bool IsEmbeddedResource() const noexcept;
-        void MaterializeData(std::vector<std::byte> & data) const;
+        void MaterializeData(std::vector<uint8_t> & data) const;
     };
 
     struct Material

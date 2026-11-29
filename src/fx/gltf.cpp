@@ -40,7 +40,7 @@ namespace base64
         // clang-format on
     } // namespace detail
 
-     std::string Encode(std::vector<std::byte> const& bytes)
+     std::string Encode(std::vector<uint8_t> const& bytes)
     {
         const std::size_t length = bytes.size();
         if (length == 0)
@@ -53,9 +53,9 @@ namespace base64
 
         uint32_t value = 0;
         int32_t bitCount = -6;
-        for (const std::byte b : bytes)
+        for (const uint8_t c : bytes)
         {
-            value = (value << 8u) + std::to_integer<uint32_t>(b);
+            value = (value << 8u) + c;
             bitCount += 8;
             while (bitCount >= 0)
             {
@@ -80,9 +80,9 @@ namespace base64
     }
 
 #if defined(FX_GLTF_HAS_CPP_17)
-     bool TryDecode(std::string_view in, std::vector<std::byte> & out)
+     bool TryDecode(std::string_view in, std::vector<uint8_t> & out)
 #else
-     bool TryDecode(std::string const& in, std::vector<std::byte> & out)
+     bool TryDecode(std::string const& in, std::vector<uint8_t> & out)
 #endif
     {
         out.clear();
@@ -131,7 +131,7 @@ namespace base64
             if (bitCount >= 0)
             {
                 const uint32_t shiftOperand = bitCount;
-                out.push_back(static_cast<std::byte>(value >> shiftOperand));
+                out.push_back(static_cast<uint8_t>(value >> shiftOperand));
                 bitCount -= 8;
             }
         }
@@ -284,7 +284,7 @@ namespace gltf
             return uri.find(detail::MimetypeImagePNG) == 0 || uri.find(detail::MimetypeImageJPG) == 0;
         }
 
-        void Image::MaterializeData(std::vector<std::byte> & data) const
+        void Image::MaterializeData(std::vector<uint8_t> & data) const
         {
             char const * const mimetype = uri.find(detail::MimetypeImagePNG) == 0 ? detail::MimetypeImagePNG : detail::MimetypeImageJPG;
             const std::size_t startPos = std::char_traits<char>::length(mimetype) + 1;

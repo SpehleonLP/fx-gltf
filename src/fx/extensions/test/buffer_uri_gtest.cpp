@@ -152,7 +152,7 @@ TEST(BufferUri, DotDotAndSchemesFollowTheImageRule)
 	auto const [sibling, why] = load("../shared.bin");
 	ASSERT_TRUE(sibling.has_value()) << why;
 	ASSERT_EQ(sibling->buffers[0].data.size(), 4u);
-	EXPECT_EQ(sibling->buffers[0].data[0], std::byte{'A'});
+	EXPECT_EQ(sibling->buffers[0].data[0], 'A');
 
 	EXPECT_FALSE(load("/etc/hostname").first.has_value());
 	EXPECT_FALSE(load("file:///etc/hostname").first.has_value());
