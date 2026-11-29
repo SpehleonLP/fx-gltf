@@ -511,17 +511,16 @@ break_row const kBreaks[] = {
 	{ "sparse index past the accessor", "accessors/[8]/sparse/indices", [](Document & doc) { WriteSparseIndex(doc, 1, 4); }, true },
 	{ "sparse indices out of order", "accessors/[8]/sparse/indices", [](Document & doc) { WriteSparseIndex(doc, 0, 3); WriteSparseIndex(doc, 1, 1); }, true },
 	{ "sparse index twice", "accessors/[8]/sparse/indices", [](Document & doc) { WriteSparseIndex(doc, 0, 3); }, true },
-	{ "substituted index past the vertices", "meshes/[1]/primitives/[1]/indices", [](Document & doc) { Substitute(doc, kIndices, 0, 4); }, true },
-	{ "substituted index past the vertices of an accessor without a view", "meshes/[1]/primitives/[1]/indices", [](Document & doc)
+	// Index data is the deliberate exception to glTF 2.0's accessor rule (owner, 2026-11-29).
+	{ "sparse index accessor", "meshes/[1]/primitives/[1]/indices", [](Document & doc) { MakeSparse(doc, doc.accessors[kIndices], { 0 }); } },
+	{ "index accessor with no bufferView", "meshes/[1]/primitives/[1]/indices", [](Document & doc)
 	{
-		doc.accessors[kIndices].bufferView = -1;
-		Substitute(doc, kIndices, 0, 4);
-	}, true },
-	{ "index past the vertices under a substitute", "meshes/[1]/primitives/[1]/indices", [](Document & doc)
-	{
-		MakeSparse(doc, doc.accessors[kIndices], { 0 });
-		Write<uint16_t>(doc, kIndices, 0, 0, 4);
-	}, true },
+		Accessor indices = doc.accessors[kIndices];
+		indices.bufferView = -1;
+		indices.byteOffset = 0;
+		doc.accessors.push_back(indices);
+		Prim(doc).indices = int32_t(doc.accessors.size()) - 1;
+	} },
 };
 
 TEST(GltfValidate, EveryBreakIsRefusedWhereItIs)
@@ -596,8 +595,6 @@ TEST(GltfValidate, AllowedShapes)
 		{ "joints past a skin no node pairs with the mesh", [](Document & doc) { doc.skins.emplace_back().joints = { 2 }; } },
 		{ "joints of a mesh no node skins", [](Document & doc) { doc.nodes[0].skin = doc.nodes[1].skin = -1; Write<uint8_t>(doc, kJoints, 0, 0, 200); } },
 		{ "unindexed primitive", [](Document & doc) { Prim(doc).indices = -1; } },
-		{ "indices of no view", [](Document & doc) { doc.accessors[kIndices].bufferView = -1; } },
-		{ "substituted indices of no view", [](Document & doc) { doc.accessors[kIndices].bufferView = -1; Substitute(doc, kIndices, 0, 3); } },
 		{ "primitive of no attributes", [](Document & doc)
 		{
 			Prim(doc).attributes.clear();

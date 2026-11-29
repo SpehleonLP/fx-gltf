@@ -503,6 +503,19 @@ private:
 		{
 			return;
 		}
+		// Index data is a deliberate exception to glTF 2.0's accessor rule (owner, 2026-11-29): an index
+		// accessor with no bufferView or with a sparse substitution is refused, so every index reader
+		// binds or reads the view where it lies and none resolves a copy.
+		if (accessor.bufferView < 0)
+		{
+			m_report.Fail(at, std::format("is accessor {}, which has no bufferView: index data must lie in one", index));
+			return;
+		}
+		if (!accessor.sparse.empty())
+		{
+			m_report.Fail(at, std::format("is accessor {}, which is sparse: index data is not substituted", index));
+			return;
+		}
 		// The readers take the indices as one array.
 		BufferView const* const view = At(m_doc.bufferViews, accessor.bufferView);
 		if (view && view->byteStride != 0 && view->byteStride != uint32_t(accessor.GetTypeSizeInBytes()))
