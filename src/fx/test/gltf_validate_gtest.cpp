@@ -1009,3 +1009,60 @@ TEST_F(GltfLoad, AFileThatIsNoDocumentIsRefused)
 	EXPECT_FALSE(fx::gltf::Load(dir / "absent.gltf", record));
 	EXPECT_FALSE(record.reading.empty());
 }
+
+namespace
+{
+
+// A 28-byte buffer: floats 1, 2, 3, 4 (view 0), two uint16 sparse indices (view 1), float sparse values
+// 20, 40 (view 2), and accessor 0, a SCALAR float of 4 over view 0 with that substitution. `buffer` is
+// the base64 of the buffer, which holds the indices.
+std::string SparseText(char const* buffer, char const* indicesAt = "", char const* valuesAt = "")
+{
+	return std::string(R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":28,"uri":"data:application/octet-stream;base64,)") + buffer + R"("}],
+		"bufferViews":[{"buffer":0,"byteLength":16},{"buffer":0,"byteOffset":16,"byteLength":4},{"buffer":0,"byteOffset":20,"byteLength":8}],
+		"accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"SCALAR",
+			"sparse":{"count":2,"indices":{"bufferView":1,"componentType":5123)" + indicesAt + R"(},"values":{"bufferView":2)" + valuesAt + R"(}}}]})";
+}
+
+constexpr char kIndices13[] = "AACAPwAAAEAAAEBAAACAQAEAAwAAAKBBAAAgQg==";   // 1, 3
+constexpr char kIndices14[] = "AACAPwAAAEAAAEBAAACAQAEABAAAAKBBAAAgQg==";   // 1, 4
+constexpr char kIndices31[] = "AACAPwAAAEAAAEBAAACAQAMAAQAAAKBBAAAgQg==";   // 3, 1
+constexpr char kIndices11[] = "AACAPwAAAEAAAEBAAACAQAEAAQAAAKBBAAAgQg==";   // 1, 1
+
+}
+
+// Through the text loader, so the schema's reading of a sparse accessor is part of what is pinned: past
+// Validate, GetAttribute applies the substitution with asserts only, so every index it would write
+// through is held here. RED IF: a document with one of these breaks loads.
+TEST(GltfValidate, LoadingASparseAccessorHoldsItsIndicesAndViews)
+{
+	struct row { char const* what; std::string text; char const* path; };
+	row const rows[] = {
+		{ "sparse index past the accessor's count", SparseText(kIndices14), "accessors/[0]/sparse/indices" },
+		{ "sparse indices out of order", SparseText(kIndices31), "accessors/[0]/sparse/indices" },
+		{ "sparse index twice", SparseText(kIndices11), "accessors/[0]/sparse/indices" },
+		{ "sparse indices past their view", SparseText(kIndices13, R"(,"byteOffset":2)"), "accessors/[0]/sparse/indices" },
+		{ "sparse values past their view", SparseText(kIndices13, "", R"(,"byteOffset":4)"), "accessors/[0]/sparse/values" },
+	};
+	for (row const& r : rows)
+	{
+		load_record record;
+		std::istringstream in(r.text);
+		EXPECT_FALSE(fx::gltf::LoadFromText(in, "", record)) << r.what;
+		EXPECT_TRUE(Reports(record, r.path)) << r.what << ": " << FormatLoadRecord(record);
+	}
+
+	load_record record;
+	std::istringstream in(SparseText(kIndices13));
+	EXPECT_TRUE(fx::gltf::LoadFromText(in, "", record)) << FormatLoadRecord(record);
+}
+
+// glTF 2.0 3.6.2.3: an accessor with no bufferView is zeros, so it loads.
+TEST(GltfValidate, LoadingAnAccessorWithNoBufferViewPasses)
+{
+	load_record record;
+	std::istringstream in(R"({"asset":{"version":"2.0"},
+		"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}],
+		"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]})");
+	EXPECT_TRUE(fx::gltf::LoadFromText(in, "", record)) << FormatLoadRecord(record);
+}
