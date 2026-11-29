@@ -149,20 +149,19 @@ namespace gltf
 {
 
 
+	document_root document_root::Of(std::string_view documentFilePath)
+	{
+		const std::size_t pos = documentFilePath.find_last_of("/\\");
+		if (pos != std::string::npos)
+		{
+			return document_root(std::string(documentFilePath.substr(0, pos)));
+		}
+
+		return document_root(std::string());
+	}
+
     namespace detail
     {
-
-
-        std::string GetDocumentRootPath(std::string_view const& documentFilePath)
-        {
-            const std::size_t pos = documentFilePath.find_last_of("/\\");
-            if (pos != std::string::npos)
-            {
-                return std::string(documentFilePath.substr(0, pos));
-            }
-
-            return {};
-        }
 		
 		std::optional<std::string> PercentDecodeUri(std::string_view uri)
 		{
@@ -241,7 +240,7 @@ namespace gltf
 			return decoded;
 		}
 
-		std::optional<std::string> CreateBufferUriPath(std::string_view const& documentRootPath, std::string_view const& bufferUri)
+		std::optional<std::string> CreateBufferUriPath(document_root const& root, std::string_view bufferUri)
         {
 			// A buffer uri is a relative reference, like an image's (RFC 3986): `..` is legal, but an
 			// absolute path or a scheme (the parse already took `data:` out, as an embedded buffer)
@@ -251,7 +250,7 @@ namespace gltf
                 return std::nullopt;
             }
 
-            std::string documentRoot = std::string(documentRootPath);
+            std::string documentRoot = root.path();
             if (documentRoot.length() > 0)
             {
                 if (documentRoot.back() != '/')
@@ -375,9 +374,14 @@ namespace gltf
 			return true;
 		}
 
-		static bool ReadExternal(Buffer & buffer, std::string const& rootPath, std::span<std::string const> path, load_record & record)
+		static bool ReadExternal(Buffer & buffer, std::optional<document_root> const& root, std::span<std::string const> path, load_record & record)
 		{
-			auto const filePath = CreateBufferUriPath(rootPath, buffer.uri);
+			if (!root)
+			{
+				Fail(record, path, "external buffer in a document with no file: " + buffer.uri);
+				return false;
+			}
+			auto const filePath = CreateBufferUriPath(*root, buffer.uri);
 			std::ifstream file;
 			if (filePath)
 			{
@@ -457,7 +461,7 @@ namespace gltf
 				}
 				else if (!buffer.uri.empty())
 				{
-					ok &= ReadExternal(buffer, dataContext.bufferRootPath, path, record);
+					ok &= ReadExternal(buffer, dataContext.bufferRoot, path, record);
 				}
 				else if (!dataContext.binaryData.empty())
 				{
@@ -503,7 +507,7 @@ namespace gltf
 			return std::string_view(reinterpret_cast<char const*>(binary.data()) + HeaderSize, header.jsonHeader.chunkLength);
 		}
 
-		bool ReadContainer(std::span<std::byte const> binary, uint32_t Magic, void * document, Schema::Set const& set, std::vector<Buffer> * buffers, std::string const& documentFilePath, ReadQuotas const& readQuotas, load_record & record)
+		bool ReadContainer(std::span<std::byte const> binary, uint32_t Magic, void * document, Schema::Set const& set, std::vector<Buffer> * buffers, std::optional<document_root> const& bufferRoot, ReadQuotas const& readQuotas, load_record & record)
 		{
 			auto const header = ReadHeader(binary);
 			if (!header || header->magic != Magic)
@@ -512,7 +516,7 @@ namespace gltf
 				return false;
 			}
 			return ReadStructure(StructureChunk(binary, *header), false, document, set, record)
-				&& (!buffers || LoadBuffers(*buffers, { GetDocumentRootPath(documentFilePath), readQuotas, binary, header->jsonHeader.chunkLength + HeaderSize }, record));
+				&& (!buffers || LoadBuffers(*buffers, { bufferRoot, readQuotas, binary, header->jsonHeader.chunkLength + HeaderSize }, record));
 		}
 
 		std::optional<JsonError> WriteStructure(void const* document, Schema::Set const& set, bool useCbor, bool pretty, std::string & bytes, std::string const& file)
@@ -650,13 +654,13 @@ namespace gltf
 	
 				// The glTF 2.0 spec allows a document to have more than 1 buffer. However, only the first one will be included in the .glb
 				// All others must be considered as External/Embedded resources. Process them if necessary...
-				std::string documentRootPath = detail::GetDocumentRootPath(documentFilePath);
+				document_root const documentRoot = document_root::Of(documentFilePath);
 				for (; externalBufferIndex < buffers.size(); externalBufferIndex++)
 				{
 					Buffer const& buffer = buffers[externalBufferIndex];
 					if (!buffer.IsEmbeddedResource())
 					{
-						std::ofstream fileData(detail::CreateBufferUriPath(documentRootPath, buffer.uri).value_or(std::string()), std::ios::binary);
+						std::ofstream fileData(detail::CreateBufferUriPath(documentRoot, buffer.uri).value_or(std::string()), std::ios::binary);
 						if (!fileData.good())
 						{
 							throw invalid_gltf_document("Invalid buffer.uri value", buffer.uri);
@@ -678,9 +682,9 @@ namespace gltf
 #endif
     } // namespace detail
 
-	std::optional<Document> LoadFromText(std::istream & input, std::string const& documentRootPath, load_record & record, ReadQuotas const& readQuotas)
+	std::optional<Document> LoadFromText(std::istream & input, std::optional<document_root> const& root, load_record & record, ReadQuotas const& readQuotas)
 	{
-		return detail::Create(detail::ReadText(input), false, { documentRootPath, readQuotas }, documentRootPath, false, record);
+		return detail::Create(detail::ReadText(input), false, { root, readQuotas }, root ? root->path() : std::string(), false, record);
 	}
 
 	std::optional<Document> LoadFromText(std::string const& documentFilePath, load_record & record, bool skip_buffers, ReadQuotas const& readQuotas)
@@ -691,16 +695,18 @@ namespace gltf
 			detail::Fail(record, {}, "cannot open the file");
 			return std::nullopt;
 		}
-		return detail::Create(detail::ReadText(file), false, { detail::GetDocumentRootPath(documentFilePath), readQuotas }, documentFilePath, skip_buffers, record);
+		return detail::Create(detail::ReadText(file), false, { document_root::Of(documentFilePath), readQuotas }, documentFilePath, skip_buffers, record);
 	}
 
 	bool LoadExternalBuffers(Document & document, std::string const& documentFilePath, load_record & record, ReadQuotas const& readQuotas)
 	{
-		return detail::LoadBuffers(document.buffers, { detail::GetDocumentRootPath(documentFilePath), readQuotas }, record)
+		return detail::LoadBuffers(document.buffers, { document_root::Of(documentFilePath), readQuotas }, record)
 			&& Validate(document, buffer_bytes::Loaded, record);
 	}
 
-	std::optional<Document> LoadFromBinary(std::vector<std::byte>&& binary, std::string const& documentFilePath, load_record & record, bool skip_buffers, ReadQuotas const& readQuotas)
+	// The binary load. Its buffers resolve against root; name is what the document is called. The
+	// file overloads pass the file's own directory, the stream overload the root it was given or none.
+	static std::optional<Document> LoadGlb(std::vector<std::byte>&& binary, std::optional<document_root> const& root, std::string const& name, load_record & record, bool skip_buffers, ReadQuotas const& readQuotas)
 	{
 		// Take ownership now: the caller's file buffer must die when this call returns.
 		std::vector<std::byte> const owned = std::move(binary);
@@ -718,10 +724,15 @@ namespace gltf
 		return detail::Create(
 			detail::StructureChunk(owned, *header),
 			isCbor,
-			{ detail::GetDocumentRootPath(documentFilePath), readQuotas, owned, header->jsonHeader.chunkLength + detail::HeaderSize },
-			documentFilePath,
+			{ root, readQuotas, owned, header->jsonHeader.chunkLength + detail::HeaderSize },
+			name,
 			skip_buffers,
 			record);
+	}
+
+	std::optional<Document> LoadFromBinary(std::vector<std::byte>&& binary, std::string const& documentFilePath, load_record & record, bool skip_buffers, ReadQuotas const& readQuotas)
+	{
+		return LoadGlb(std::move(binary), document_root::Of(documentFilePath), documentFilePath, record, skip_buffers, readQuotas);
 	}
 
 	std::optional<Document> LoadFromBinary(std::string const& documentFilePath, load_record & record, bool skip_buffers, ReadQuotas const& readQuotas)
@@ -734,14 +745,14 @@ namespace gltf
 		return LoadFromBinary(std::move(*binary), documentFilePath, record, skip_buffers, readQuotas);
 	}
 
-	std::optional<Document> LoadFromBinary(std::istream & input, std::string const& documentRootPath, load_record & record, ReadQuotas const& readQuotas)
+	std::optional<Document> LoadFromBinary(std::istream & input, std::optional<document_root> const& root, load_record & record, ReadQuotas const& readQuotas)
 	{
 		auto binary = detail::ReadGlbBytes(input, readQuotas, record);
 		if (!binary)
 		{
 			return std::nullopt;
 		}
-		return LoadFromBinary(std::move(*binary), documentRootPath, record, false, readQuotas);
+		return LoadGlb(std::move(*binary), root, root ? root->path() : std::string(), record, false, readQuotas);
 	}
 
 	std::optional<Document> Load(std::filesystem::path const& documentFilePath, load_record & record)
@@ -759,7 +770,7 @@ namespace gltf
 		return LoadFromText(documentFilePath.string(), record);
 	}
 
-	std::optional<JsonError> Save(Document const & document, std::ostream & output, std::string const & documentRootPath, bool useBinaryFormat, bool useCbor)
+	std::optional<JsonError> Save(Document const & document, std::ostream & output, document_root const& root, bool useBinaryFormat, bool useCbor)
 	{
 		try
 		{
@@ -768,14 +779,14 @@ namespace gltf
 				if (accessor.componentType == Accessor::ComponentType::None ||
 				    (!accessor.sparse.empty() && accessor.sparse.indices.componentType == Accessor::ComponentType::None))
 				{
-					return JsonError{.file=documentRootPath,.what="Unknown accessor.componentType value"};
+					return JsonError{.file=root.path(),.what="Unknown accessor.componentType value"};
 				}
 			}
 
 			// There is no way to check if an ostream has been opened in binary mode or not. Just checking
 			// if it's "good" is the best we can do from here...
 			std::string structure; // CBOR bytes or JSON text
-			if (auto error = detail::WriteStructure(&document, kDocumentSet, useBinaryFormat && useCbor, !useBinaryFormat, structure, documentRootPath))
+			if (auto error = detail::WriteStructure(&document, kDocumentSet, useBinaryFormat && useCbor, !useBinaryFormat, structure, root.path()))
 			{
 				return error;
 			}
@@ -830,7 +841,7 @@ namespace gltf
 				Buffer const & buffer = document.buffers[externalBufferIndex];
 				if (!buffer.IsEmbeddedResource())
 				{
-					std::ofstream fileData(detail::CreateBufferUriPath(documentRootPath, buffer.uri).value_or(std::string()), std::ios::binary);
+					std::ofstream fileData(detail::CreateBufferUriPath(root, buffer.uri).value_or(std::string()), std::ios::binary);
 					if (!fileData.good())
 					{
 						throw invalid_gltf_document("Invalid buffer.uri value", buffer.uri);
@@ -844,7 +855,7 @@ namespace gltf
         }
         catch (std::exception & e)
         {
-			return JsonError{.file=documentRootPath,.what=e.what()};
+			return JsonError{.file=root.path(),.what=e.what()};
         }		
 	}
 	
@@ -864,8 +875,7 @@ namespace gltf
                 throw std::system_error(std::make_error_code(std::errc::io_error));
             }
 
-            std::string documentRootPath = detail::GetDocumentRootPath(documentFilePath);
-            auto err = Save(document, file, documentRootPath, useBinaryFormat, useCbor);
+            auto err = Save(document, file, document_root::Of(documentFilePath), useBinaryFormat, useCbor);
             file.flush();
             if (err)
             {

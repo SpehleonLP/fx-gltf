@@ -46,7 +46,7 @@ parsed Parse(std::string const& text)
 	parsed out;
 	out.emplace();
 	if(!fx::gltf::detail::ReadStructure(text, false, &*out, fx::gltf::kDocumentSet, record)
-	|| !fx::gltf::detail::LoadBuffers(out->buffers, {"", {}}, record))
+	|| !fx::gltf::detail::LoadBuffers(out->buffers, {std::nullopt, {}}, record))
 	{
 		out.reset();
 	}
@@ -63,7 +63,7 @@ parsed ParseWith(std::string const& members)
 std::string Written(fx::gltf::Document const& doc)
 {
 	std::ostringstream out;
-	auto const err = fx::gltf::Save(doc, out, "", false);
+	auto const err = fx::gltf::Save(doc, out, fx::gltf::document_root::Directory(""), false);
 	EXPECT_FALSE(err.has_value()) << (err ? err->what : "");
 	return out.str();
 }
@@ -153,7 +153,7 @@ void ExpectWrites(std::string const& members, std::string const& expected)
 std::string Cbor(fx::gltf::Document const& doc)
 {
 	std::ostringstream out;
-	auto const err = fx::gltf::Save(doc, out, "", true, true);
+	auto const err = fx::gltf::Save(doc, out, fx::gltf::document_root::Directory(""), true, true);
 	EXPECT_FALSE(err.has_value()) << (err ? err->what : "");
 	return out.str();
 }
@@ -240,7 +240,7 @@ TEST(FxGltfCore, CborAndJsonChunksCarryTheSameDocument)
 	auto const loaded = Parse(FixtureText());
 	ASSERT_TRUE(loaded.has_value());
 	std::ostringstream text;
-	ASSERT_FALSE(fx::gltf::Save(*loaded, text, "", true, false).has_value());
+	ASSERT_FALSE(fx::gltf::Save(*loaded, text, fx::gltf::document_root::Directory(""), true, false).has_value());
 
 	// Every chunk starts on a four-byte boundary whatever the structural length was.
 	for(std::string const& bytes : {Cbor(*loaded), text.str()})
@@ -373,7 +373,7 @@ TEST(FxGltfCore, ANonFiniteFloatIsNotSavedAndANegativeZeroIs)
 	{
 		doc.nodes[0].translation[1] = bad;
 		std::ostringstream out;
-		auto const err = fx::gltf::Save(doc, out, "", false);
+		auto const err = fx::gltf::Save(doc, out, fx::gltf::document_root::Directory(""), false);
 		ASSERT_TRUE(err.has_value());
 		EXPECT_NE(err->what.find("translation"), std::string::npos) << err->what;
 	}
@@ -420,7 +420,7 @@ TEST(FxGltfCore, ADocumentThatCannotBeNamedIsNotSaved)
 	auto refuses = [](fx::gltf::Document const& doc)
 	{
 		std::ostringstream out;
-		return fx::gltf::Save(doc, out, "", false).has_value();
+		return fx::gltf::Save(doc, out, fx::gltf::document_root::Directory(""), false).has_value();
 	};
 	fx::gltf::Document accessor;
 	accessor.accessors.emplace_back().componentType = fx::gltf::Accessor::ComponentType::Float;

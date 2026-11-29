@@ -27,11 +27,11 @@ static fx::gltf::Document LoadFixture(const char* name)
 static fx::gltf::Document SaveReloadText(fx::gltf::Document const& doc)
 {
     std::ostringstream out;
-    auto err = fx::gltf::Save(doc, out, /*documentRootPath*/ "", /*useBinaryFormat*/ false);
+    auto err = fx::gltf::Save(doc, out, fx::gltf::document_root::Directory(""), /*useBinaryFormat*/ false);
     EXPECT_FALSE(err.has_value()) << "Save failed";
     std::istringstream in(out.str());
     load_record record;
-    auto reloaded = fx::gltf::LoadFromText(in, /*documentRootPath*/ "", record);
+    auto reloaded = fx::gltf::LoadFromText(in, std::nullopt, record);
     EXPECT_TRUE(reloaded.has_value()) << FormatLoadRecord(record);
     return reloaded ? std::move(*reloaded) : fx::gltf::Document();
 }

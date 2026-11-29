@@ -23,7 +23,7 @@ auto LoadEmbedded(uint32_t byteLength)
 		R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":)" + std::to_string(byteLength) +
 		R"(,"uri":"data:application/octet-stream;base64,AAAA"}]})");
 	load_record record;
-	return fx::gltf::LoadFromText(json, "", record);
+	return fx::gltf::LoadFromText(json, std::nullopt, record);
 }
 }
 
@@ -58,13 +58,13 @@ TEST(UriPercentDecode, TheParserDecodesImageUrisAndRefusesAMalformedOne)
 {
 	std::istringstream good(R"({"asset":{"version":"2.0"},"images":[{"uri":"My%20Tex.png"}]})");
 	load_record docRecord;
-	auto const doc = fx::gltf::LoadFromText(good, "", docRecord);
+	auto const doc = fx::gltf::LoadFromText(good, std::nullopt, docRecord);
 	ASSERT_TRUE(doc.has_value()) << FormatLoadRecord(docRecord);
 	EXPECT_EQ(doc->images[0].uri, "My Tex.png");
 
 	std::istringstream bad(R"({"asset":{"version":"2.0"},"images":[{"uri":"bad%zz.png"}]})");
 	load_record refusedRecord;
-	auto const refused = fx::gltf::LoadFromText(bad, "", refusedRecord);
+	auto const refused = fx::gltf::LoadFromText(bad, std::nullopt, refusedRecord);
 	ASSERT_FALSE(refused.has_value());
 	EXPECT_NE(FormatLoadRecord(refusedRecord).find("percent"), std::string::npos) << FormatLoadRecord(refusedRecord);
 }
@@ -145,7 +145,7 @@ TEST(BufferUri, DotDotAndSchemesFollowTheImageRule)
 	auto const load = [&](std::string const& uri) {
 		std::istringstream json(R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":")" + uri + R"("}]})");
 		load_record record;
-		auto out = fx::gltf::LoadFromText(json, (root / "model").string(), record);
+		auto out = fx::gltf::LoadFromText(json, fx::gltf::document_root::Directory((root / "model").string()), record);
 		return std::pair(std::move(out), FormatLoadRecord(record));
 	};
 

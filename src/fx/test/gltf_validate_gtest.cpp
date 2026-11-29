@@ -904,11 +904,11 @@ TEST_F(GltfLoad, EveryLoaderReturnsASafeDocumentOrNone)
 		auto const packed = Glb(Chunk(detail::GLBChunkJSON, TriangleText("")) + Chunk(detail::GLBChunkBIN, TriangleBytes(last)));
 		auto const glb = Write("tri.glb", packed);
 		std::istringstream good(Glb(Chunk(detail::GLBChunkJSON, TriangleText("")) + Chunk(detail::GLBChunkBIN, TriangleBytes(2))));
-		auto triangle = LoadFromBinary(good, dir.string(), record);
+		auto triangle = LoadFromBinary(good, fx::gltf::document_root::Directory(dir.string()), record);
 		ASSERT_TRUE(triangle) << FormatLoadRecord(record);
 		triangle->buffers[0].data[40] = uint8_t(last);
 		std::ostringstream cbor;
-		ASSERT_FALSE(fx::gltf::Save(*triangle, cbor, "", true, true));
+		ASSERT_FALSE(fx::gltf::Save(*triangle, cbor, fx::gltf::document_root::Directory(""), true, true));
 		// A .glb whose buffer is beside it, not in it.
 		auto const beside = Write("beside.glb", Glb(Chunk(detail::GLBChunkJSON, TriangleText(kExternal))));
 		std::function<std::optional<Document>(load_record &)> const loaders[] = {
@@ -916,11 +916,11 @@ TEST_F(GltfLoad, EveryLoaderReturnsASafeDocumentOrNone)
 			[&](load_record & r) { return Load(glb, r); },
 			[&](load_record & r) { return Load(beside, r); },
 			[&](load_record & r) { return LoadFromText(text, r); },
-			[&](load_record & r) { std::istringstream in(TriangleText(kExternal)); return LoadFromText(in, dir.string(), r); },
+			[&](load_record & r) { std::istringstream in(TriangleText(kExternal)); return LoadFromText(in, fx::gltf::document_root::Directory(dir.string()), r); },
 			[&](load_record & r) { return LoadFromBinary(glb, r); },
 			[&](load_record & r) { return LoadFromBinary(beside, r); },
-			[&](load_record & r) { std::istringstream in(cbor.str()); return LoadFromBinary(in, dir.string(), r); },
-			[&](load_record & r) { std::istringstream in(packed); return LoadFromBinary(in, dir.string(), r); },
+			[&](load_record & r) { std::istringstream in(cbor.str()); return LoadFromBinary(in, fx::gltf::document_root::Directory(dir.string()), r); },
+			[&](load_record & r) { std::istringstream in(packed); return LoadFromBinary(in, fx::gltf::document_root::Directory(dir.string()), r); },
 			[&](load_record & r)
 			{
 				auto const bytes = std::as_bytes(std::span(packed));

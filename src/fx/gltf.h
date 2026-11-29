@@ -146,11 +146,27 @@ namespace gltf
 	struct Document;
 	struct ReadQuotas;
 
+	// The directory a document's external buffer uris resolve against. A document file's own path
+	// and a directory are both strings, and taking one for the other reads buffers a level off, so
+	// the root is minted from what the caller has: the document's file (Of) or a directory (Directory).
+	class document_root
+	{
+	public:
+		static document_root Of(std::string_view documentFilePath);
+		static document_root Directory(std::string_view directory) { return document_root(std::string(directory)); }
+
+		std::string const& path() const { return _path; }
+
+	private:
+		explicit document_root(std::string&& path) : _path(std::move(path)) {}
+
+		std::string _path;
+	};
+
 	namespace detail
 	{
-		std::string GetDocumentRootPath(std::string_view const& documentFilePath);
-		// nullopt where the uri names nothing under the document's directory.
-		std::optional<std::string> CreateBufferUriPath(std::string_view const& documentRootPath, std::string_view const& bufferUri);
+		// nullopt for an empty, absolute or scheme uri; ".." is a relative reference and resolves.
+		std::optional<std::string> CreateBufferUriPath(document_root const& root, std::string_view bufferUri);
 
 		// glTF 2.0 URIs are percent-encoded (RFC 3986 §2.1). nullopt on a '%' not followed by two
 		// hex digits: the parse refuses such a uri rather than reading past it.
@@ -178,7 +194,7 @@ namespace gltf
 		[[nodiscard]] bool ReadStructure(std::string_view bytes, bool isCbor, void * document, Schema::Set const& set, load_record & record);
 		// A file laid out as a GLB under another magic (a sprite, a particle system): reads its JSON chunk,
 		// then loads `buffers`, a member of `document`, from its BIN chunk; null leaves them unloaded.
-		[[nodiscard]] bool ReadContainer(std::span<std::byte const> binary, uint32_t Magic, void * document, Schema::Set const& set, std::vector<Buffer> * buffers, std::string const& documentFilePath, ReadQuotas const& readQuotas, load_record & record);
+		[[nodiscard]] bool ReadContainer(std::span<std::byte const> binary, uint32_t Magic, void * document, Schema::Set const& set, std::vector<Buffer> * buffers, std::optional<document_root> const& bufferRoot, ReadQuotas const& readQuotas, load_record & record);
 		[[nodiscard]] std::optional<JsonError> WriteStructure(void const* document, Schema::Set const& set, bool useCbor, bool pretty, std::string & bytes, std::string const& file);
 		[[nodiscard]] std::optional<JsonError> Save(void const* document, Schema::Set const& set, std::vector<Buffer> const& buffers, std::string const& documentFilePath, bool useBinaryFormat, uint32_t Magic);
     } // namespace detail
@@ -717,7 +733,9 @@ namespace gltf
 
 	struct DataContext
 	{
-		std::string bufferRootPath{};
+		// None for a document that came from no file (a network message, a text buffer): it has no
+		// directory, so an external buffer in it is refused, not read against the working directory.
+		std::optional<document_root> bufferRoot;
 		ReadQuotas readQuotas;
 
 		std::span<std::byte const> binaryData{};
@@ -727,10 +745,10 @@ namespace gltf
 	// A document that passes Validate (gltf_validate.h), or none and at least one Error in the record.
 	// With buffers skipped the document holds no bytes, and nothing about them has been checked.
 	[[nodiscard]] std::optional<Document> Load(std::filesystem::path const& documentFilePath, load_record & record);
-	[[nodiscard]] std::optional<Document> LoadFromText(std::istream & input, std::string const& documentRootPath, load_record & record, ReadQuotas const& readQuotas = {});
+	[[nodiscard]] std::optional<Document> LoadFromText(std::istream & input, std::optional<document_root> const& root, load_record & record, ReadQuotas const& readQuotas = {});
 	[[nodiscard]] std::optional<Document> LoadFromText(std::string const& documentFilePath, load_record & record, bool skip_buffers = false, ReadQuotas const& readQuotas = {});
 
-	[[nodiscard]] std::optional<Document> LoadFromBinary(std::istream & input, std::string const& documentRootPath, load_record & record, ReadQuotas const& readQuotas = {});
+	[[nodiscard]] std::optional<Document> LoadFromBinary(std::istream & input, std::optional<document_root> const& root, load_record & record, ReadQuotas const& readQuotas = {});
 	[[nodiscard]] std::optional<Document> LoadFromBinary(std::string const& documentFilePath, load_record & record, bool skip_buffers = false, ReadQuotas const& readQuotas = {});
 	[[nodiscard]] std::optional<Document> LoadFromBinary(std::vector<std::byte>&& binary, std::string const& documentFilePath, load_record & record, bool skip_buffers = false, ReadQuotas const& readQuotas = {});
 
@@ -738,7 +756,7 @@ namespace gltf
 	// A failure leaves it part filled.
 	[[nodiscard]] bool LoadExternalBuffers(Document & document, std::string const& documentFilePath, load_record & record, ReadQuotas const& readQuotas = {});
 
-	[[nodiscard]] std::optional<JsonError> Save(Document const & document, std::ostream & output, const std::string &documentRootPath, bool useBinaryFormat, bool useCbor = false);
+	[[nodiscard]] std::optional<JsonError> Save(Document const & document, std::ostream & output, document_root const& root, bool useBinaryFormat, bool useCbor = false);
     [[nodiscard]] std::optional<JsonError> Save(Document const& document, std::string documentFilePath, bool useBinaryFormat, bool useCbor = false);
 } // namespace gltf
 
