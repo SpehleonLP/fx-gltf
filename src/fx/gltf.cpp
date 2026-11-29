@@ -8,8 +8,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <stdexcept>
@@ -149,15 +151,39 @@ namespace gltf
 {
 
 
-	document_root document_root::Of(std::string_view documentFilePath)
+	// The one containment rule for every uri read and written (owner 11-29): real paths compared, so a
+	// `..` is resolved and a symlink below the root that points out of it is outside the root, whether
+	// the uri names the file's path or only its name. weakly_canonical resolves what exists and keeps
+	// the rest lexical, so a file still to be written is judged by its directory.
+	static bool IsBelow(std::filesystem::path const& file, std::filesystem::path const& root)
 	{
-		const std::size_t pos = documentFilePath.find_last_of("/\\");
-		if (pos != std::string::npos)
+		std::error_code ec;
+		auto const f = std::filesystem::weakly_canonical(std::filesystem::absolute(file, ec), ec);
+		if (ec)
 		{
-			return document_root(std::string(documentFilePath.substr(0, pos)));
+			return false;
 		}
+		auto const r = std::filesystem::weakly_canonical(std::filesystem::absolute(root, ec), ec);
+		auto const relative = f.lexically_relative(r);
+		return !ec && !relative.empty() && *relative.begin() != "..";
+	}
 
-		return document_root(std::string());
+	document_root document_root::Of(std::filesystem::path const& documentFilePath)
+	{
+		return Directory(documentFilePath.parent_path());
+	}
+
+	document_root document_root::Directory(std::filesystem::path const& directory)
+	{
+		// A bare file name's directory part is empty: the document is in the working directory.
+		std::filesystem::path dir = directory.empty() ? std::filesystem::path(".") : directory;
+		return document_root(std::filesystem::path(dir), std::move(dir));
+	}
+
+	document_root document_root::Within(std::filesystem::path const& holder) const
+	{
+		assert(IsBelow(_path, holder) && "Within names a directory that holds the document");
+		return document_root(std::filesystem::path(_path), std::filesystem::path(holder));
 	}
 
     namespace detail
@@ -240,28 +266,71 @@ namespace gltf
 			return decoded;
 		}
 
-		std::optional<std::string> CreateBufferUriPath(document_root const& root, std::string_view bufferUri)
-        {
-			// A buffer uri is a relative reference, like an image's (RFC 3986): `..` is legal, but an
-			// absolute path or a scheme (the parse already took `data:` out, as an embedded buffer)
-			// names nothing under the document's directory.
-            if (bufferUri.empty() || bufferUri.front() == '/' || bufferUri.front() == '\\' || HasUriScheme(bufferUri))
-            {
-                return std::nullopt;
-            }
+		std::optional<std::filesystem::path> ResolveRelativeUri(document_root const& root, std::string_view uri)
+		{
+			// The parse already took `data:` out, as an embedded resource.
+			if (uri.empty() || uri.front() == '/' || uri.front() == '\\' || HasUriScheme(uri))
+			{
+				return std::nullopt;
+			}
+			// glTF uris are UTF-8; a narrow std::string would be read in the locale's encoding.
+			std::u8string const utf8(reinterpret_cast<char8_t const*>(uri.data()), uri.size());
+			std::filesystem::path file = root.path() / std::filesystem::path(utf8);
+			if (!IsBelow(file, root.within()))
+			{
+				return std::nullopt;
+			}
+			return file;
+		}
 
-            std::string documentRoot = root.path();
-            if (documentRoot.length() > 0)
-            {
-                if (documentRoot.back() != '/')
-                {
-                    documentRoot.push_back('/');
-                }
-            }
-
-            documentRoot += bufferUri;
-            return documentRoot;
-        }
+		std::optional<std::filesystem::path> LocateUriFile(document_root const& root, std::string_view uri, std::string & why)
+		{
+			namespace fs = std::filesystem;
+			std::string const shown(uri);
+			auto file = ResolveRelativeUri(root, uri);
+			if (!file)
+			{
+				why = "uri '" + shown + "' is empty, absolute, names a scheme, or leaves '" + root.within().string() + "', what its document may read";
+				return std::nullopt;
+			}
+			std::error_code ec;
+			if (fs::is_regular_file(*file, ec))
+			{
+				return file;
+			}
+			fs::path const name = file->filename();
+			std::vector<fs::path> found;
+			// No directory symlink is followed: the default options leave them unentered.
+			for (fs::recursive_directory_iterator it(root.within(), fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+			{
+				std::error_code entryEc;
+				if (it->path().filename() != name || !it->is_regular_file(entryEc))
+				{
+					continue;
+				}
+				if (IsBelow(it->path(), root.within()))
+				{
+					found.push_back(it->path());
+				}
+			}
+			if (found.size() == 1)
+			{
+				return std::move(found.front());
+			}
+			why = "uri '" + shown + "' names no file at '" + file->string() + "'";
+			if (found.empty())
+			{
+				why += ", and no file '" + name.string() + "' is below '" + root.within().string() + "'";
+				return std::nullopt;
+			}
+			std::sort(found.begin(), found.end());
+			why += ", and " + std::to_string(found.size()) + " files '" + name.string() + "' are below '" + root.within().string() + "', so none is chosen:";
+			for (auto const& f : found)
+			{
+				why += " '" + f.lexically_relative(root.within()).string() + "'";
+			}
+			return std::nullopt;
+		}
 
     } // namespace detail
 
@@ -381,15 +450,17 @@ namespace gltf
 				Fail(record, path, "external buffer in a document with no file: " + buffer.uri);
 				return false;
 			}
-			auto const filePath = CreateBufferUriPath(*root, buffer.uri);
-			std::ifstream file;
-			if (filePath)
+			std::string why;
+			auto const filePath = LocateUriFile(*root, buffer.uri, why);
+			if (!filePath)
 			{
-				file.open(*filePath, std::ios::binary);
+				Fail(record, path, "buffer " + why);
+				return false;
 			}
-			if (!filePath || !file.good())
+			std::ifstream file(*filePath, std::ios::binary);
+			if (!file.good())
 			{
-				Fail(record, path, "Invalid buffer.uri value : " + buffer.uri);
+				Fail(record, path, "buffer uri '" + buffer.uri + "' names no file it can open");
 				return false;
 			}
 			// Held against the file before it sizes an allocation.
@@ -660,7 +731,7 @@ namespace gltf
 					Buffer const& buffer = buffers[externalBufferIndex];
 					if (!buffer.IsEmbeddedResource())
 					{
-						std::ofstream fileData(detail::CreateBufferUriPath(documentRoot, buffer.uri).value_or(std::string()), std::ios::binary);
+						std::ofstream fileData(detail::ResolveRelativeUri(documentRoot, buffer.uri).value_or(std::filesystem::path()), std::ios::binary);
 						if (!fileData.good())
 						{
 							throw invalid_gltf_document("Invalid buffer.uri value", buffer.uri);
@@ -684,10 +755,10 @@ namespace gltf
 
 	std::optional<Document> LoadFromText(std::istream & input, std::optional<document_root> const& root, load_record & record, ReadQuotas const& readQuotas)
 	{
-		return detail::Create(detail::ReadText(input), false, { root, readQuotas }, root ? root->path() : std::string(), false, record);
+		return detail::Create(detail::ReadText(input), false, { root, readQuotas }, root ? root->path().string() : std::string(), false, record);
 	}
 
-	std::optional<Document> LoadFromText(std::string const& documentFilePath, load_record & record, bool skip_buffers, ReadQuotas const& readQuotas)
+	std::optional<Document> LoadFromText(std::string const& documentFilePath, document_root const& root, load_record & record, bool skip_buffers, ReadQuotas const& readQuotas)
 	{
 		std::ifstream file(documentFilePath);
 		if (!file.is_open())
@@ -695,7 +766,12 @@ namespace gltf
 			detail::Fail(record, {}, "cannot open the file");
 			return std::nullopt;
 		}
-		return detail::Create(detail::ReadText(file), false, { document_root::Of(documentFilePath), readQuotas }, documentFilePath, skip_buffers, record);
+		return detail::Create(detail::ReadText(file), false, { root, readQuotas }, documentFilePath, skip_buffers, record);
+	}
+
+	std::optional<Document> LoadFromText(std::string const& documentFilePath, load_record & record, bool skip_buffers, ReadQuotas const& readQuotas)
+	{
+		return LoadFromText(documentFilePath, document_root::Of(documentFilePath), record, skip_buffers, readQuotas);
 	}
 
 	bool LoadExternalBuffers(Document & document, std::string const& documentFilePath, load_record & record, ReadQuotas const& readQuotas)
@@ -735,14 +811,19 @@ namespace gltf
 		return LoadGlb(std::move(binary), document_root::Of(documentFilePath), documentFilePath, record, skip_buffers, readQuotas);
 	}
 
-	std::optional<Document> LoadFromBinary(std::string const& documentFilePath, load_record & record, bool skip_buffers, ReadQuotas const& readQuotas)
+	std::optional<Document> LoadFromBinary(std::string const& documentFilePath, document_root const& root, load_record & record, bool skip_buffers, ReadQuotas const& readQuotas)
 	{
 		auto binary = detail::ReadGlbFile(documentFilePath, readQuotas, record);
 		if (!binary)
 		{
 			return std::nullopt;
 		}
-		return LoadFromBinary(std::move(*binary), documentFilePath, record, skip_buffers, readQuotas);
+		return LoadGlb(std::move(*binary), root, documentFilePath, record, skip_buffers, readQuotas);
+	}
+
+	std::optional<Document> LoadFromBinary(std::string const& documentFilePath, load_record & record, bool skip_buffers, ReadQuotas const& readQuotas)
+	{
+		return LoadFromBinary(documentFilePath, document_root::Of(documentFilePath), record, skip_buffers, readQuotas);
 	}
 
 	std::optional<Document> LoadFromBinary(std::istream & input, std::optional<document_root> const& root, load_record & record, ReadQuotas const& readQuotas)
@@ -752,10 +833,15 @@ namespace gltf
 		{
 			return std::nullopt;
 		}
-		return LoadGlb(std::move(*binary), root, root ? root->path() : std::string(), record, false, readQuotas);
+		return LoadGlb(std::move(*binary), root, root ? root->path().string() : std::string(), record, false, readQuotas);
 	}
 
 	std::optional<Document> Load(std::filesystem::path const& documentFilePath, load_record & record)
+	{
+		return Load(documentFilePath, document_root::Of(documentFilePath), record);
+	}
+
+	std::optional<Document> Load(std::filesystem::path const& documentFilePath, document_root const& root, load_record & record)
 	{
 		uint32_t magic = 0;
 		{
@@ -765,9 +851,9 @@ namespace gltf
 		// Both binary framings: a cooked .lf_glb carries the CBOR magic.
 		if (magic == detail::GLBHeaderMagic || magic == detail::GLBHeaderMagicCBOR)
 		{
-			return LoadFromBinary(documentFilePath.string(), record);
+			return LoadFromBinary(documentFilePath.string(), root, record);
 		}
-		return LoadFromText(documentFilePath.string(), record);
+		return LoadFromText(documentFilePath.string(), root, record);
 	}
 
 	std::optional<JsonError> Save(Document const & document, std::ostream & output, document_root const& root, bool useBinaryFormat, bool useCbor)
@@ -779,14 +865,14 @@ namespace gltf
 				if (accessor.componentType == Accessor::ComponentType::None ||
 				    (!accessor.sparse.empty() && accessor.sparse.indices.componentType == Accessor::ComponentType::None))
 				{
-					return JsonError{.file=root.path(),.what="Unknown accessor.componentType value"};
+					return JsonError{.file=root.path().string(),.what="Unknown accessor.componentType value"};
 				}
 			}
 
 			// There is no way to check if an ostream has been opened in binary mode or not. Just checking
 			// if it's "good" is the best we can do from here...
 			std::string structure; // CBOR bytes or JSON text
-			if (auto error = detail::WriteStructure(&document, kDocumentSet, useBinaryFormat && useCbor, !useBinaryFormat, structure, root.path()))
+			if (auto error = detail::WriteStructure(&document, kDocumentSet, useBinaryFormat && useCbor, !useBinaryFormat, structure, root.path().string()))
 			{
 				return error;
 			}
@@ -841,7 +927,7 @@ namespace gltf
 				Buffer const & buffer = document.buffers[externalBufferIndex];
 				if (!buffer.IsEmbeddedResource())
 				{
-					std::ofstream fileData(detail::CreateBufferUriPath(root, buffer.uri).value_or(std::string()), std::ios::binary);
+					std::ofstream fileData(detail::ResolveRelativeUri(root, buffer.uri).value_or(std::filesystem::path()), std::ios::binary);
 					if (!fileData.good())
 					{
 						throw invalid_gltf_document("Invalid buffer.uri value", buffer.uri);
@@ -855,7 +941,7 @@ namespace gltf
         }
         catch (std::exception & e)
         {
-			return JsonError{.file=root.path(),.what=e.what()};
+			return JsonError{.file=root.path().string(),.what=e.what()};
         }		
 	}
 	

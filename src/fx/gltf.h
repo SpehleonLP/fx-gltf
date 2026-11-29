@@ -146,27 +146,45 @@ namespace gltf
 	struct Document;
 	struct ReadQuotas;
 
-	// The directory a document's external buffer uris resolve against. A document file's own path
-	// and a directory are both strings, and taking one for the other reads buffers a level off, so
-	// the root is minted from what the caller has: the document's file (Of) or a directory (Directory).
+	// The directory a document's external uris resolve against, and the directory they may reach. A
+	// document file's own path and a directory are both paths, and taking one for the other reads a
+	// level off, so the root is minted from what the caller has: the document's file (Of) or a
+	// directory (Directory). Either reaches only below that directory, as a file the user picked
+	// does (owner 11-29); Within widens the reach to the package or source tree that holds it.
 	class document_root
 	{
 	public:
-		static document_root Of(std::string_view documentFilePath);
-		static document_root Directory(std::string_view directory) { return document_root(std::string(directory)); }
+		static document_root Of(std::filesystem::path const& documentFilePath);
+		static document_root Directory(std::filesystem::path const& directory);
 
-		std::string const& path() const { return _path; }
+		// The same directory, reaching anything below `holder`, which contains it.
+		document_root Within(std::filesystem::path const& holder) const;
+
+		std::filesystem::path const& path() const { return _path; }
+		std::filesystem::path const& within() const { return _within; }
 
 	private:
-		explicit document_root(std::string&& path) : _path(std::move(path)) {}
+		document_root(std::filesystem::path&& path, std::filesystem::path&& within) : _path(std::move(path)), _within(std::move(within)) {}
 
-		std::string _path;
+		std::filesystem::path _path;
+		std::filesystem::path _within;
 	};
 
 	namespace detail
 	{
-		// nullopt for an empty, absolute or scheme uri; ".." is a relative reference and resolves.
-		std::optional<std::string> CreateBufferUriPath(document_root const& root, std::string_view bufferUri);
+		// The one rule for an external uri, buffer or image (owner 11-29): an RFC 3986 relative
+		// reference, the UTF-8 text the parse decoded, names the file below root.path(). nullopt for
+		// an empty uri, an absolute path, a scheme, or a reference whose real path (`..` and symlinks
+		// resolved) leaves root.within().
+		std::optional<std::filesystem::path> ResolveRelativeUri(document_root const& root, std::string_view uri);
+
+		// The file a uri reads (owner 11-29): ResolveRelativeUri's file when one is there; else the one
+		// regular file of that file name in the subdirectories of root.within(), for every document,
+		// below its own root only (a package's folder, or the directory of a file opened by itself; desk
+		// 11-29). The search enters no directory symlink, and a file is judged as the direct hit is, by
+		// its real path. nullopt, with `why` naming the uri (and every candidate, when there are
+		// several), when the uri is refused or no single file answers it.
+		std::optional<std::filesystem::path> LocateUriFile(document_root const& root, std::string_view uri, std::string & why);
 
 		// glTF 2.0 URIs are percent-encoded (RFC 3986 §2.1). nullopt on a '%' not followed by two
 		// hex digits: the parse refuses such a uri rather than reading past it.
@@ -745,6 +763,11 @@ namespace gltf
 	// A document that passes Validate (gltf_validate.h), or none and at least one Error in the record.
 	// With buffers skipped the document holds no bytes, and nothing about them has been checked.
 	[[nodiscard]] std::optional<Document> Load(std::filesystem::path const& documentFilePath, load_record & record);
+	// The file overloads with a root read the document's file, its uris reaching what root allows (a
+	// package that holds the file). The overloads without one use document_root::Of(documentFilePath).
+	[[nodiscard]] std::optional<Document> Load(std::filesystem::path const& documentFilePath, document_root const& root, load_record & record);
+	[[nodiscard]] std::optional<Document> LoadFromText(std::string const& documentFilePath, document_root const& root, load_record & record, bool skip_buffers = false, ReadQuotas const& readQuotas = {});
+	[[nodiscard]] std::optional<Document> LoadFromBinary(std::string const& documentFilePath, document_root const& root, load_record & record, bool skip_buffers = false, ReadQuotas const& readQuotas = {});
 	[[nodiscard]] std::optional<Document> LoadFromText(std::istream & input, std::optional<document_root> const& root, load_record & record, ReadQuotas const& readQuotas = {});
 	[[nodiscard]] std::optional<Document> LoadFromText(std::string const& documentFilePath, load_record & record, bool skip_buffers = false, ReadQuotas const& readQuotas = {});
 

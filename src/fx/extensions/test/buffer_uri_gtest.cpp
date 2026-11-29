@@ -145,7 +145,7 @@ TEST(BufferUri, DotDotAndSchemesFollowTheImageRule)
 	auto const load = [&](std::string const& uri) {
 		std::istringstream json(R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":")" + uri + R"("}]})");
 		load_record record;
-		auto out = fx::gltf::LoadFromText(json, fx::gltf::document_root::Directory((root / "model").string()), record);
+		auto out = fx::gltf::LoadFromText(json, fx::gltf::document_root::Directory(root / "model").Within(root), record);
 		return std::pair(std::move(out), FormatLoadRecord(record));
 	};
 
@@ -159,4 +159,103 @@ TEST(BufferUri, DotDotAndSchemesFollowTheImageRule)
 	EXPECT_FALSE(load("C:/shared.bin").first.has_value());
 	EXPECT_FALSE(load("c:shared.bin").first.has_value()) << "scheme 'c', not the file beside the document";
 	fs::remove_all(root, ec);
+}
+
+// A package document reads what its package holds and nothing above it (owner 11-29).
+// Fixture: <tmp>/pkg/models/{in,out}.gltf, <tmp>/pkg/buffers/in.bin ('A' x4), and a decoy
+// <tmp>/x.bin ('Z' x4) two levels above the documents, outside the package.
+// RED IF: a uri that climbs out of the package is read (the decoy's bytes load); or a sibling folder
+// inside the package is refused.
+TEST(BufferUri, APackageDocumentReadsNothingAboveItsPackage)
+{
+	namespace fs = std::filesystem;
+#if defined(_WIN32)
+	long const pid = long(_getpid());
+#else
+	long const pid = long(::getpid());
+#endif
+	fs::path const base = fs::path(::testing::TempDir()) / ("fx_buffer_uri_confine_" + std::to_string(pid));
+	fs::path const pkg = base / "pkg";
+	std::error_code ec;
+	fs::remove_all(base, ec);
+	fs::create_directories(pkg / "models", ec);
+	fs::create_directories(pkg / "buffers", ec);
+	auto const document = [](char const* uri) {
+		return std::string(R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":")") + uri + R"("}]})";
+	};
+	{
+		std::ofstream(base / "x.bin", std::ios::binary) << "ZZZZ";
+		std::ofstream(pkg / "buffers" / "in.bin", std::ios::binary) << "ABCD";
+		std::ofstream(pkg / "models" / "out.gltf", std::ios::binary) << document("../../x.bin");
+		std::ofstream(pkg / "models" / "in.gltf", std::ios::binary) << document("../buffers/in.bin");
+	}
+
+	load_record outRecord;
+	auto const outside = fx::gltf::LoadFromText((pkg / "models" / "out.gltf").string(),
+		fx::gltf::document_root::Of(pkg / "models" / "out.gltf").Within(pkg), outRecord);
+	EXPECT_FALSE(outside.has_value()) << "read the file above the package";
+	EXPECT_NE(FormatLoadRecord(outRecord).find("../../x.bin"), std::string::npos) << FormatLoadRecord(outRecord);
+
+	load_record inRecord;
+	auto const inside = fx::gltf::LoadFromText((pkg / "models" / "in.gltf").string(),
+		fx::gltf::document_root::Of(pkg / "models" / "in.gltf").Within(pkg), inRecord);
+	ASSERT_TRUE(inside.has_value()) << FormatLoadRecord(inRecord);
+	ASSERT_EQ(inside->buffers[0].data.size(), 4u);
+	EXPECT_EQ(inside->buffers[0].data[0], 'A');
+
+	// A file opened by itself, with no package named, reaches no sibling folder.
+	load_record aloneRecord;
+	EXPECT_FALSE(fx::gltf::LoadFromText((pkg / "models" / "in.gltf").string(), aloneRecord).has_value());
+	fs::remove_all(base, ec);
+}
+
+// A buffer whose uri names no file at its path is found by file name below the package (owner 11-29).
+// RED IF: "in.bin", which lives at <pkg>/buffers/in.bin, is refused from <pkg>/models.
+TEST(BufferUri, AMissingBufferIsFoundByNameInsideItsPackage)
+{
+	namespace fs = std::filesystem;
+#if defined(_WIN32)
+	long const pid = long(_getpid());
+#else
+	long const pid = long(::getpid());
+#endif
+	fs::path const pkg = fs::path(::testing::TempDir()) / ("fx_buffer_uri_search_" + std::to_string(pid));
+	std::error_code ec;
+	fs::remove_all(pkg, ec);
+	fs::create_directories(pkg / "models", ec);
+	fs::create_directories(pkg / "buffers", ec);
+	std::ofstream(pkg / "buffers" / "in.bin", std::ios::binary) << "ABCD";
+	std::istringstream json(R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"in.bin"}]})");
+	load_record record;
+	auto const doc = fx::gltf::LoadFromText(json, fx::gltf::document_root::Directory(pkg / "models").Within(pkg), record);
+	ASSERT_TRUE(doc.has_value()) << FormatLoadRecord(record);
+	EXPECT_EQ(doc->buffers[0].data[0], 'A');
+	fs::remove_all(pkg, ec);
+}
+
+// A document opened by a bare file name ("model.gltf", no directory part) lives in the working
+// directory, and reads the buffers beside it there.
+// RED IF: the empty directory part becomes a root that reaches nothing, so the buffer is refused.
+TEST(BufferUri, ABareFileNameReadsBesideItInTheWorkingDirectory)
+{
+	namespace fs = std::filesystem;
+#if defined(_WIN32)
+	long const pid = long(_getpid());
+#else
+	long const pid = long(::getpid());
+#endif
+	fs::path const dir = fs::path(::testing::TempDir()) / ("fx_buffer_uri_bare_" + std::to_string(pid));
+	std::error_code ec;
+	fs::remove_all(dir, ec);
+	fs::create_directories(dir, ec);
+	std::ofstream(dir / "b.bin", std::ios::binary) << "ABCD";
+	std::ofstream(dir / "model.gltf", std::ios::binary) << R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"b.bin"}]})";
+	fs::path const saved = fs::current_path();
+	fs::current_path(dir);
+	load_record record;
+	auto const doc = fx::gltf::LoadFromText("model.gltf", record);
+	fs::current_path(saved);
+	ASSERT_TRUE(doc.has_value()) << FormatLoadRecord(record);
+	EXPECT_EQ(doc->buffers[0].data[0], 'A');
+	fs::remove_all(dir, ec);
 }
