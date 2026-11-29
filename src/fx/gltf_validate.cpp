@@ -33,7 +33,7 @@ uint32_t RestartValue(ComponentType type)
 
 // The largest of `count` elements of `lanes` unsigned values each, `stride` bytes apart.
 template <typename T>
-uint32_t LargestOf(std::byte const* at, size_t count, size_t stride, size_t lanes)
+uint32_t LargestOf(uint8_t const* at, size_t count, size_t stride, size_t lanes)
 {
 	T largest = 0;
 	for (size_t i = 0; i < count; ++i, at += stride)
@@ -48,7 +48,7 @@ uint32_t LargestOf(std::byte const* at, size_t count, size_t stride, size_t lane
 	return largest;
 }
 
-uint32_t LargestOf(ComponentType type, std::byte const* at, size_t count, size_t stride, size_t lanes)
+uint32_t LargestOf(ComponentType type, uint8_t const* at, size_t count, size_t stride, size_t lanes)
 {
 	switch (type)
 	{
@@ -121,7 +121,7 @@ private:
 	}
 
 	// `size` bytes at `offset` of view `index`, null when they are not there to read.
-	std::byte const* Bytes(int64_t index, uint64_t offset, uint64_t size) const
+	uint8_t const* Bytes(int64_t index, uint64_t offset, uint64_t size) const
 	{
 		BufferView const* const view = At(m_doc.bufferViews, index);
 		Buffer const* const buffer = view ? At(m_doc.buffers, view->buffer) : nullptr;
@@ -270,7 +270,7 @@ private:
 		uint32_t const size = uint32_t(Accessor::GetComponentSizeInBytes(sparse.indices.componentType));
 		Extent(indices, sparse.indices.bufferView, sparse.indices.byteOffset, count * size);
 
-		std::byte const* const bytes = Bytes(sparse.indices.bufferView, sparse.indices.byteOffset, count * size);
+		uint8_t const* const bytes = Bytes(sparse.indices.bufferView, sparse.indices.byteOffset, count * size);
 		int64_t previous = -1;
 		for (uint64_t i = 0; bytes && i < count; ++i)
 		{
@@ -306,7 +306,7 @@ private:
 		if (BufferView const* const view = At(m_doc.bufferViews, accessor.bufferView))
 		{
 			size_t const stride = view->byteStride ? view->byteStride : element;
-			std::byte const* const bytes = Bytes(accessor.bufferView, accessor.byteOffset, uint64_t{accessor.count - 1} * stride + element);
+			uint8_t const* const bytes = Bytes(accessor.bufferView, accessor.byteOffset, uint64_t{accessor.count - 1} * stride + element);
 			if (!bytes)
 			{
 				return {};
@@ -316,7 +316,7 @@ private:
 		if (accessor.sparse.count > 0)
 		{
 			size_t const count = size_t(accessor.sparse.count);
-			std::byte const* const bytes = Bytes(accessor.sparse.values.bufferView, accessor.sparse.values.byteOffset, uint64_t{count} * element);
+			uint8_t const* const bytes = Bytes(accessor.sparse.values.bufferView, accessor.sparse.values.byteOffset, uint64_t{count} * element);
 			if (!bytes)
 			{
 				return {};
