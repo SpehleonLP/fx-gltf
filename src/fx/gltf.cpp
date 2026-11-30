@@ -423,6 +423,9 @@ namespace gltf
 				Fail(record, path, "Invalid buffer.uri value : decoded data is shorter than byteLength");
 				return false;
 			}
+			// Base64 padding can decode up to two bytes past byteLength. A loaded buffer holds exactly
+			// byteLength bytes, which Save asserts of every document it is handed.
+			buffer.data.resize(buffer.byteLength);
 			return true;
 		}
 
@@ -517,10 +520,17 @@ namespace gltf
 				{
 					ok &= ReadExternal(buffer, dataContext.bufferRoot, path, record);
 				}
+				else if (i != 0)
+				{
+					Fail(record, path, "Invalid buffer.uri value : only the first buffer may have none (it is the .glb's BIN chunk)");
+					ok = false;
+				}
 				else if (!dataContext.binaryData.empty())
 				{
 					ok &= ReadChunk(buffer, dataContext, path, record);
 				}
+				// A first buffer with neither uri nor BIN chunk stays empty: validation refuses it
+				// where a view uses it, and an unused one is harmless.
 			}
 			return ok;
 		}
@@ -631,23 +641,21 @@ namespace gltf
             for (std::size_t bufferIndex = 0; bufferIndex < buffers.size(); bufferIndex++)
             {
                 Buffer const& buffer = buffers[bufferIndex];
-                std::string const at = "buffers[" + std::to_string(bufferIndex) + "]";
-                if (buffer.byteLength == 0)
+                // A document reaching Save was either loaded, and LoadBuffers refuses these two shapes,
+                // or built by our own code: so they are programmer errors, not refusals.
+                assert(buffer.byteLength != 0 && "a document's buffer has byteLength 0");
+                assert((bufferIndex == 0 || !buffer.uri.empty()) && "only the first buffer may have no uri");
+                // Not an assert: a loaded first buffer with neither uri nor BIN chunk is kept, empty,
+                // when nothing uses it, so a loaded document can reach Save with no data for it.
+                if (buffer.byteLength != buffer.data.size())
                 {
-                    fail(at + ".byteLength is 0");
-                }
-                else if (buffer.byteLength != buffer.data.size())
-                {
-                    fail(at + ".byteLength is " + std::to_string(buffer.byteLength) + " but its data holds " + std::to_string(buffer.data.size()) + " bytes");
+                    fail("buffers[" + std::to_string(bufferIndex) + "].byteLength is " + std::to_string(buffer.byteLength)
+                        + " but its data holds " + std::to_string(buffer.data.size()) + " bytes");
                 }
 
                 if (buffer.uri.empty())
                 {
                     foundBinaryBuffer = true;
-                    if (bufferIndex != 0)
-                    {
-                        fail(at + " has an empty uri: only the first buffer may");
-                    }
                 }
             }
 

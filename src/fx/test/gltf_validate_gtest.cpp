@@ -1063,3 +1063,34 @@ TEST(GltfValidate, LoadingAnAccessorWithNoBufferViewPasses)
 		"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]})");
 	EXPECT_TRUE(fx::gltf::LoadFromText(in, std::nullopt, record)) << FormatLoadRecord(record);
 }
+
+// Only the first buffer may have no uri, and an embedded buffer holds exactly byteLength bytes:
+// Save asserts the first of every document it is handed, so the loader refuses what breaks it.
+namespace
+{
+std::optional<fx::gltf::Document> LoadText(std::string const& json, load_record & record)
+{
+	std::istringstream in(json);
+	return fx::gltf::LoadFromText(in, std::nullopt, record);
+}
+}
+
+TEST(GltfLoadBuffers, OnlyTheFirstBufferMayHaveNoUri)
+{
+	load_record record;
+	auto doc = LoadText(R"({"asset":{"version":"2.0"},"buffers":[)"
+		R"({"byteLength":3,"uri":"data:application/octet-stream;base64,AAAA"},{"byteLength":4}]})", record);
+	EXPECT_FALSE(doc.has_value());
+	EXPECT_NE(FormatLoadRecord(record).find("only the first buffer"), std::string::npos) << FormatLoadRecord(record);
+}
+
+TEST(GltfLoadBuffers, AnEmbeddedBufferHoldsExactlyItsByteLength)
+{
+	// "AAAA" decodes to 3 bytes; byteLength 2 is within the decoder's padding allowance.
+	load_record record;
+	auto doc = LoadText(R"({"asset":{"version":"2.0"},"buffers":[)"
+		R"({"byteLength":2,"uri":"data:application/octet-stream;base64,AAAA"}]})", record);
+	ASSERT_TRUE(doc.has_value()) << FormatLoadRecord(record);
+	ASSERT_EQ(doc->buffers.size(), 1u);
+	EXPECT_EQ(doc->buffers[0].data.size(), 2u);
+}

@@ -121,26 +121,6 @@ namespace gltf
         constexpr char const * const MimetypeImageJPG = "data:image/jpeg;base64";
 	}
 
-	class invalid_gltf_document : public std::runtime_error
-    {
-    public:
-        explicit invalid_gltf_document(char const * message)
-            : std::runtime_error(message)
-        {
-        }
-
-        invalid_gltf_document(char const * message, std::string_view const& extra)
-            : std::runtime_error(CreateMessage(message, extra).c_str())
-        {
-        }
-
-    private:
-        std::string CreateMessage(char const * message, std::string_view const& extra)
-        {
-            return std::string(message).append(" : ").append(extra);
-        }
-    };
-
 	struct Buffer;
 	struct DataContext;
 	struct Document;
