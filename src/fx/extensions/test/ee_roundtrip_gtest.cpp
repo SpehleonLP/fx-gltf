@@ -377,7 +377,7 @@ TEST(EeRoundTrip, AnimationPointerTargetString)
     EXPECT_EQ(ReadPointer(doc), "\"/materials/0/emissiveFactor\"");
 
     // Full serialize round-trip through text also preserves it (fixture is not
-    // mesh-bearing, so SaveReloadText does not throw).
+    // mesh-bearing, so SaveReloadText saves and reloads it).
     fx::gltf::Document rt = SaveReloadText(doc);
     EXPECT_EQ(ReadPointer(rt), "\"/materials/0/emissiveFactor\"");
 }
@@ -586,8 +586,8 @@ TEST(EeRoundTrip, StandardExtensionIsRead)
 
 //	Out of spec (MSFT_texture_dds is used-not-required, since the core source is
 //	the fallback) but real assets do it, and an unfamiliar REQUIRED extension is
-//	the one case Unpack throws on -- a hard load failure for a file we can read.
-TEST(EeRoundTrip, StandardExtensionInExtensionsRequiredDoesNotThrow)
+//	a refusal -- a hard load failure for a file we can read.
+TEST(EeRoundTrip, StandardExtensionInExtensionsRequiredIsAccepted)
 {
 	fx::gltf::Document doc;
 	doc.images.resize(1);
@@ -596,7 +596,9 @@ TEST(EeRoundTrip, StandardExtensionInExtensionsRequiredDoesNotThrow)
 	doc.extensionsRequired.push_back("MSFT_texture_dds");
 
 	fx::ExtensionsAndExtras ee;
-	EXPECT_NO_THROW(fx::Unpack(ee, doc));
+	load_record record;
+	EXPECT_TRUE(ee.Unpack(doc, record)) << FormatLoadRecord(record);
+	EXPECT_TRUE(record.validation.empty()) << FormatLoadRecord(record);
 }
 
 //	Both present is a hand-edited or double-cooked file. Ours is the strictly

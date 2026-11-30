@@ -4,25 +4,6 @@
 #include <yyjson/src/yyjson.h>
 #include <cctype>
 
-std::string_view std::to_stringview(AGI::Articulations::Articulation::StageParameters::StageType type)
-{
-typedef AGI::Articulations::Articulation::StageParameters::StageType StageType;
-	switch (type)
-	{
-	case StageType::xTranslate:   return "xTranslate";  break;
-	case StageType::yTranslate:   return "yTranslate";  break;
-	case StageType::zTranslate:   return "zTranslate";  break;
-	case StageType::xRotate:      return "xRotate";  break;
-	case StageType::yRotate:      return "yRotate";  break;
-	case StageType::zRotate:      return "zRotate";  break;
-	case StageType::xScale:       return "xScale";  break;
-	case StageType::yScale:       return "yScale";  break;
-	case StageType::zScale:       return "zScale";  break;
-	case StageType::uniformScale: return "uniformScale";  break;
-		default: throw fx::gltf::invalid_gltf_document("Unknown Articulation.Stage.StageType value");
-	}
-}
-
 namespace AGI
 {
 

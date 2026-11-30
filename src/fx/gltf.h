@@ -206,7 +206,8 @@ namespace gltf
 		// The whole of a file laid out as a GLB.
 		[[nodiscard]] std::optional<std::vector<std::byte>> ReadGlbBytes(std::istream & input, ReadQuotas const& readQuotas, load_record & record);
 		[[nodiscard]] bool LoadBuffers(std::vector<Buffer> & buffers, DataContext const& dataContext, load_record & record);
-		void ValidateBuffers(std::vector<Buffer> const& buffers, bool useBinaryFormat);
+		// What a save refuses in a document's buffers, every problem named; nullopt when it can be saved.
+		[[nodiscard]] std::optional<JsonError> ValidateBuffers(std::vector<Buffer> const& buffers, bool useBinaryFormat, std::string const& documentFilePath);
 
 		// Reads a document's structure, JSON text or CBOR bytes, through its table, and writes one.
 		[[nodiscard]] bool ReadStructure(std::string_view bytes, bool isCbor, void * document, Schema::Set const& set, load_record & record);
@@ -507,7 +508,6 @@ namespace gltf
         raw_extras extensionsAndExtras{};
 
         bool IsEmbeddedResource() const noexcept;
-        void MaterializeData(std::vector<uint8_t> & data) const;
     };
 
     struct Material

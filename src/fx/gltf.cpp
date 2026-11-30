@@ -352,23 +352,6 @@ namespace gltf
             return uri.find(detail::MimetypeImagePNG) == 0 || uri.find(detail::MimetypeImageJPG) == 0;
         }
 
-        void Image::MaterializeData(std::vector<uint8_t> & data) const
-        {
-            char const * const mimetype = uri.find(detail::MimetypeImagePNG) == 0 ? detail::MimetypeImagePNG : detail::MimetypeImageJPG;
-            const std::size_t startPos = std::char_traits<char>::length(mimetype) + 1;
-            const std::size_t base64Length = uri.length() - startPos;
-
-#if defined(FX_GLTF_HAS_CPP_17)
-            const bool success = base64::TryDecode({ &uri[startPos], base64Length }, data);
-#else
-            const bool success = base64::TryDecode(uri.substr(startPos), data);
-#endif
-            if (!success)
-            {
-                throw invalid_gltf_document("Invalid buffer.uri value", "malformed base64");
-            }
-        }
-
 
     namespace detail
     {
@@ -628,25 +611,34 @@ namespace gltf
 			return std::string(std::istreambuf_iterator<char>(input), {});
 		}
 
-        void ValidateBuffers(const std::vector<Buffer> & buffers, bool useBinaryFormat)
+        // A refusal, not a precondition: a loaded document saved again reaches these (a .gltf whose
+        // buffers are all external uris, saved as .glb, has no buffer for the BIN chunk). Every
+        // problem is named, so one save attempt shows them all.
+        std::optional<JsonError> ValidateBuffers(const std::vector<Buffer> & buffers, bool useBinaryFormat, std::string const& documentFilePath)
         {
+            std::string why;
+            auto const fail = [&why](std::string const& text)
+            {
+                why += why.empty() ? text : "; " + text;
+            };
+
             if (buffers.empty())
             {
-                throw invalid_gltf_document("Invalid document. A document must have at least 1 buffer.");
+                fail("a document must have at least 1 buffer");
             }
 
             bool foundBinaryBuffer = false;
             for (std::size_t bufferIndex = 0; bufferIndex < buffers.size(); bufferIndex++)
             {
                 Buffer const& buffer = buffers[bufferIndex];
+                std::string const at = "buffers[" + std::to_string(bufferIndex) + "]";
                 if (buffer.byteLength == 0)
                 {
-                    throw invalid_gltf_document("Invalid buffer.byteLength value : 0");
+                    fail(at + ".byteLength is 0");
                 }
-
-                if (buffer.byteLength != buffer.data.size())
+                else if (buffer.byteLength != buffer.data.size())
                 {
-                    throw invalid_gltf_document("Invalid buffer.byteLength value : does not match buffer.data size");
+                    fail(at + ".byteLength is " + std::to_string(buffer.byteLength) + " but its data holds " + std::to_string(buffer.data.size()) + " bytes");
                 }
 
                 if (buffer.uri.empty())
@@ -654,100 +646,102 @@ namespace gltf
                     foundBinaryBuffer = true;
                     if (bufferIndex != 0)
                     {
-                        throw invalid_gltf_document("Invalid document. Only 1 buffer, the very first, is allowed to have an empty buffer.uri field.");
+                        fail(at + " has an empty uri: only the first buffer may");
                     }
                 }
             }
 
-            if (useBinaryFormat && !foundBinaryBuffer)
+            if (useBinaryFormat && !buffers.empty() && !foundBinaryBuffer)
             {
-                throw invalid_gltf_document("Invalid document. No buffer found which can meet the criteria for saving to a .glb file.");
+                fail("no buffer has an empty uri, so none can be the .glb's BIN chunk");
             }
+
+            if (why.empty())
+            {
+                return std::nullopt;
+            }
+            return JsonError{ .file = documentFilePath, .what = std::move(why) };
         }
 
 	#ifdef GLTF_SAVE
 		std::optional<JsonError> Save(void const* document, Schema::Set const& set, std::vector<Buffer> const& buffers, std::string const& documentFilePath, bool useBinaryFormat, uint32_t Magic)
         {
-			try
+			// Nothing here throws: the streams keep their default goodbit mask, and each refused open
+			// is answered as the save's error. The callers run ValidateBuffers first, so a binary save
+			// has a first buffer whose data is its byteLength.
+			std::string jsonText;
+			if (auto error = WriteStructure(document, set, false, !useBinaryFormat, jsonText, documentFilePath))
 			{
-				std::string jsonText;
-				if (auto error = WriteStructure(document, set, false, !useBinaryFormat, jsonText, documentFilePath))
+				return error;
+			}
+
+			std::size_t externalBufferIndex = 0;
+			if (useBinaryFormat)
+			{
+				detail::GLBHeader header{ Magic, 2, 0, { 0, detail::GLBChunkJSON } };
+				detail::ChunkHeader binHeader{ 0, detail::GLBChunkBIN };
+
+				Buffer const& binBuffer = buffers.front();
+				const uint32_t binPaddedLength = ((binBuffer.byteLength + 3) & (~3u));
+				const uint32_t binPadding = binPaddedLength - binBuffer.byteLength;
+				binHeader.chunkLength = binPaddedLength;
+
+				header.jsonHeader.chunkLength = ((jsonText.length() + 3) & (~3u));
+				const uint32_t headerPadding = static_cast<uint32_t>(header.jsonHeader.chunkLength - jsonText.length());
+				header.length = detail::HeaderSize + header.jsonHeader.chunkLength + detail::ChunkHeaderSize + binHeader.chunkLength;
+
+				std::ofstream fileData(documentFilePath, std::ios::binary);
+				if (!fileData.good())
 				{
-					return error;
+					return JsonError{ .file = documentFilePath, .what = "cannot open the file for writing" };
 				}
 
-				std::size_t externalBufferIndex = 0;
-				if (useBinaryFormat)
+				const char spaces[3] = { ' ', ' ', ' ' };
+				const char nulls[3] = { 0, 0, 0 };
+
+				fileData.write(reinterpret_cast<char *>(&header), detail::HeaderSize);
+				fileData.write(jsonText.c_str(), jsonText.length());
+				fileData.write(&spaces[0], headerPadding);
+				fileData.write(reinterpret_cast<char *>(&binHeader), detail::ChunkHeaderSize);
+				fileData.write(reinterpret_cast<char const *>(binBuffer.data.data()), binBuffer.byteLength);
+				fileData.write(&nulls[0], binPadding);
+
+				fileData.flush();
+
+				externalBufferIndex = 1;
+			}
+			else
+			{
+				std::ofstream file(documentFilePath);
+				if (!file.is_open())
 				{
-					detail::GLBHeader header{ Magic, 2, 0, { 0, detail::GLBChunkJSON } };
-					detail::ChunkHeader binHeader{ 0, detail::GLBChunkBIN };
-	
-					Buffer const& binBuffer = buffers.front();
-					const uint32_t binPaddedLength = ((binBuffer.byteLength + 3) & (~3u));
-					const uint32_t binPadding = binPaddedLength - binBuffer.byteLength;
-					binHeader.chunkLength = binPaddedLength;
-	
-					header.jsonHeader.chunkLength = ((jsonText.length() + 3) & (~3u));
-					const uint32_t headerPadding = static_cast<uint32_t>(header.jsonHeader.chunkLength - jsonText.length());
-					header.length = detail::HeaderSize + header.jsonHeader.chunkLength + detail::ChunkHeaderSize + binHeader.chunkLength;
-	
-					std::ofstream fileData(documentFilePath, std::ios::binary);
+					return JsonError{ .file = documentFilePath, .what = "cannot open the file for writing" };
+				}
+
+				file << jsonText;
+				file.flush();
+			}
+
+			// The glTF 2.0 spec allows a document to have more than 1 buffer. However, only the first one will be included in the .glb
+			// All others must be considered as External/Embedded resources. Process them if necessary...
+			document_root const documentRoot = document_root::Of(documentFilePath);
+			for (; externalBufferIndex < buffers.size(); externalBufferIndex++)
+			{
+				Buffer const& buffer = buffers[externalBufferIndex];
+				if (!buffer.IsEmbeddedResource())
+				{
+					std::ofstream fileData(detail::ResolveRelativeUri(documentRoot, buffer.uri).value_or(std::filesystem::path()), std::ios::binary);
 					if (!fileData.good())
 					{
-						throw std::system_error(std::make_error_code(std::errc::io_error));
+						return JsonError{ .file = documentFilePath, .what = "cannot write buffers[" + std::to_string(externalBufferIndex) + "].uri '" + buffer.uri + "'" };
 					}
-	
-					const char spaces[3] = { ' ', ' ', ' ' };
-					const char nulls[3] = { 0, 0, 0 };
-	
-					fileData.write(reinterpret_cast<char *>(&header), detail::HeaderSize);
-					fileData.write(jsonText.c_str(), jsonText.length());
-					fileData.write(&spaces[0], headerPadding);
-					fileData.write(reinterpret_cast<char *>(&binHeader), detail::ChunkHeaderSize);
-					fileData.write(reinterpret_cast<char const *>(&binBuffer.data[0]), binBuffer.byteLength);
-					fileData.write(&nulls[0], binPadding);
-	
+
+					fileData.write(reinterpret_cast<char const *>(buffer.data.data()), buffer.byteLength);
 					fileData.flush();
-	
-					externalBufferIndex = 1;
 				}
-				else
-				{
-					std::ofstream file(documentFilePath);
-					if (!file.is_open())
-					{
-						throw std::system_error(std::make_error_code(std::errc::io_error));
-					}
-	
-					file << jsonText;
-					file.flush();
-				}
-	
-				// The glTF 2.0 spec allows a document to have more than 1 buffer. However, only the first one will be included in the .glb
-				// All others must be considered as External/Embedded resources. Process them if necessary...
-				document_root const documentRoot = document_root::Of(documentFilePath);
-				for (; externalBufferIndex < buffers.size(); externalBufferIndex++)
-				{
-					Buffer const& buffer = buffers[externalBufferIndex];
-					if (!buffer.IsEmbeddedResource())
-					{
-						std::ofstream fileData(detail::ResolveRelativeUri(documentRoot, buffer.uri).value_or(std::filesystem::path()), std::ios::binary);
-						if (!fileData.good())
-						{
-							throw invalid_gltf_document("Invalid buffer.uri value", buffer.uri);
-						}
-	
-						fileData.write(reinterpret_cast<char const *>(&buffer.data[0]), buffer.byteLength);
-						fileData.flush();
-					}
-				}
-				
-				return {};
 			}
-			catch (std::exception & e)
-			{
-				return JsonError{.file=documentFilePath,.what=e.what()};
-			}		
+
+			return {};
         }
 
 #endif
@@ -858,121 +852,106 @@ namespace gltf
 
 	std::optional<JsonError> Save(Document const & document, std::ostream & output, document_root const& root, bool useBinaryFormat, bool useCbor)
 	{
-		try
+		for (Accessor const& accessor : document.accessors)
 		{
-			for (Accessor const& accessor : document.accessors)
+			if (accessor.componentType == Accessor::ComponentType::None ||
+			    (!accessor.sparse.empty() && accessor.sparse.indices.componentType == Accessor::ComponentType::None))
 			{
-				if (accessor.componentType == Accessor::ComponentType::None ||
-				    (!accessor.sparse.empty() && accessor.sparse.indices.componentType == Accessor::ComponentType::None))
+				return JsonError{.file=root.path().string(),.what="Unknown accessor.componentType value"};
+			}
+		}
+
+		// There is no way to check if an ostream has been opened in binary mode or not. Just checking
+		// if it's "good" is the best we can do from here...
+		std::string structure; // CBOR bytes or JSON text
+		if (auto error = detail::WriteStructure(&document, kDocumentSet, useBinaryFormat && useCbor, !useBinaryFormat, structure, root.path().string()))
+		{
+			return error;
+		}
+
+		std::size_t externalBufferIndex = 0;
+		if (useBinaryFormat)
+		{
+			detail::GLBHeader header{ useCbor ? detail::GLBHeaderMagicCBOR : detail::GLBHeaderMagic,
+									  2, 0, { 0, detail::GLBChunkJSON } };
+			detail::ChunkHeader binHeader{ 0, detail::GLBChunkBIN };
+
+			const uint32_t structuralLen = static_cast<uint32_t>(structure.size());
+
+			// A structural-only document (no buffers) still saves: the .glb has an
+			// empty BIN chunk rather than indexing a buffer that doesn't exist.
+			const bool     hasBuffer = !document.buffers.empty();
+			const uint32_t binByteLength = hasBuffer ? document.buffers.front().byteLength : 0;
+			const uint32_t binPaddedLength = ((binByteLength + 3) & (~3u));
+			const uint32_t binPadding = binPaddedLength - binByteLength;
+			binHeader.chunkLength = binPaddedLength;
+
+			header.jsonHeader.chunkLength = ((structuralLen + 3) & (~3u));
+			const uint32_t headerPadding = header.jsonHeader.chunkLength - structuralLen;
+			header.length = detail::HeaderSize + header.jsonHeader.chunkLength + detail::ChunkHeaderSize + binHeader.chunkLength;
+
+			constexpr std::array<char, 3> spaces = { ' ', ' ', ' ' };
+			constexpr std::array<char, 3> nulls = { 0, 0, 0 };
+
+			output.write(reinterpret_cast<char *>(&header), detail::HeaderSize);
+			output.write(structure.data(), structuralLen);
+			// CBOR pads with zeros, never spaces; JSON pads with spaces (valid whitespace)
+			output.write(useCbor ? &nulls[0] : &spaces[0], headerPadding);
+			output.write(reinterpret_cast<char *>(&binHeader), detail::ChunkHeaderSize);
+			if (hasBuffer)
+			{
+				Buffer const & binBuffer = document.buffers.front();
+				output.write(reinterpret_cast<char const *>(binBuffer.data.data()), binBuffer.byteLength);
+			}
+			output.write(&nulls[0], binPadding);
+
+			externalBufferIndex = 1;
+		}
+		else
+		{
+			output << structure;
+		}
+
+		// The glTF 2.0 spec allows a document to have more than 1 buffer. However, only the first one will be included in the .glb
+		// All others must be considered as External/Embedded resources. Process them if necessary...
+		for (; externalBufferIndex < document.buffers.size(); externalBufferIndex++)
+		{
+			Buffer const & buffer = document.buffers[externalBufferIndex];
+			if (!buffer.IsEmbeddedResource())
+			{
+				std::ofstream fileData(detail::ResolveRelativeUri(root, buffer.uri).value_or(std::filesystem::path()), std::ios::binary);
+				if (!fileData.good())
 				{
-					return JsonError{.file=root.path().string(),.what="Unknown accessor.componentType value"};
+					return JsonError{.file=root.path().string(),.what="cannot write buffers[" + std::to_string(externalBufferIndex) + "].uri '" + buffer.uri + "'"};
 				}
+
+				fileData.write(reinterpret_cast<char const *>(buffer.data.data()), buffer.byteLength);
 			}
+		}
 
-			// There is no way to check if an ostream has been opened in binary mode or not. Just checking
-			// if it's "good" is the best we can do from here...
-			std::string structure; // CBOR bytes or JSON text
-			if (auto error = detail::WriteStructure(&document, kDocumentSet, useBinaryFormat && useCbor, !useBinaryFormat, structure, root.path().string()))
-			{
-				return error;
-			}
-
-			std::size_t externalBufferIndex = 0;
-			if (useBinaryFormat)
-			{
-				detail::GLBHeader header{ useCbor ? detail::GLBHeaderMagicCBOR : detail::GLBHeaderMagic,
-										  2, 0, { 0, detail::GLBChunkJSON } };
-				detail::ChunkHeader binHeader{ 0, detail::GLBChunkBIN };
-
-				const uint32_t structuralLen = static_cast<uint32_t>(structure.size());
-
-				// A structural-only document (no buffers) still saves: the .glb has an
-				// empty BIN chunk rather than indexing a buffer that doesn't exist.
-				const bool     hasBuffer = !document.buffers.empty();
-				const uint32_t binByteLength = hasBuffer ? document.buffers.front().byteLength : 0;
-				const uint32_t binPaddedLength = ((binByteLength + 3) & (~3u));
-				const uint32_t binPadding = binPaddedLength - binByteLength;
-				binHeader.chunkLength = binPaddedLength;
-
-				header.jsonHeader.chunkLength = ((structuralLen + 3) & (~3u));
-				const uint32_t headerPadding = header.jsonHeader.chunkLength - structuralLen;
-				header.length = detail::HeaderSize + header.jsonHeader.chunkLength + detail::ChunkHeaderSize + binHeader.chunkLength;
-
-				constexpr std::array<char, 3> spaces = { ' ', ' ', ' ' };
-				constexpr std::array<char, 3> nulls = { 0, 0, 0 };
-
-				output.write(reinterpret_cast<char *>(&header), detail::HeaderSize);
-				output.write(structure.data(), structuralLen);
-				// CBOR pads with zeros, never spaces; JSON pads with spaces (valid whitespace)
-				output.write(useCbor ? &nulls[0] : &spaces[0], headerPadding);
-				output.write(reinterpret_cast<char *>(&binHeader), detail::ChunkHeaderSize);
-				if (hasBuffer)
-				{
-					Buffer const & binBuffer = document.buffers.front();
-					output.write(reinterpret_cast<char const *>(&binBuffer.data[0]), binBuffer.byteLength);
-				}
-				output.write(&nulls[0], binPadding);
-
-				externalBufferIndex = 1;
-			}
-			else
-			{
-				output << structure;
-			}
-			
-			// The glTF 2.0 spec allows a document to have more than 1 buffer. However, only the first one will be included in the .glb
-			// All others must be considered as External/Embedded resources. Process them if necessary...
-			for (; externalBufferIndex < document.buffers.size(); externalBufferIndex++)
-			{
-				Buffer const & buffer = document.buffers[externalBufferIndex];
-				if (!buffer.IsEmbeddedResource())
-				{
-					std::ofstream fileData(detail::ResolveRelativeUri(root, buffer.uri).value_or(std::filesystem::path()), std::ios::binary);
-					if (!fileData.good())
-					{
-						throw invalid_gltf_document("Invalid buffer.uri value", buffer.uri);
-					}
-					
-					fileData.write(reinterpret_cast<char const *>(&buffer.data[0]), buffer.byteLength);
-				}
-			}
-			
-			return {};
-        }
-        catch (std::exception & e)
-        {
-			return JsonError{.file=root.path().string(),.what=e.what()};
-        }		
+		return {};
 	}
 	
 #ifdef GLTF_SAVE
     std::optional<JsonError> Save(Document const& document, std::string documentFilePath, bool useBinaryFormat, bool useCbor)
     {
-        try
+        if (auto error = detail::ValidateBuffers(document.buffers, useBinaryFormat, documentFilePath))
         {
-            detail::ValidateBuffers(document.buffers, useBinaryFormat);
-
-            // CBOR framing is only implemented by the ostream Save overload below;
-            // route through it (instead of the legacy detail::Save path) so useCbor
-            // actually takes effect.
-            std::ofstream file(documentFilePath, useBinaryFormat ? std::ios::binary : std::ios::out);
-            if (!file.is_open())
-            {
-                throw std::system_error(std::make_error_code(std::errc::io_error));
-            }
-
-            auto err = Save(document, file, document_root::Of(documentFilePath), useBinaryFormat, useCbor);
-            file.flush();
-            if (err)
-            {
-                return err;
-            }
-            return {};
+            return error;
         }
-        catch (std::exception & e)
+
+        // CBOR framing is only implemented by the ostream Save overload;
+        // route through it (instead of the legacy detail::Save path) so useCbor
+        // actually takes effect.
+        std::ofstream file(documentFilePath, useBinaryFormat ? std::ios::binary : std::ios::out);
+        if (!file.is_open())
         {
-			return JsonError{.file=documentFilePath,.what=e.what()};
+            return JsonError{.file=documentFilePath,.what="cannot open the file for writing"};
         }
+
+        auto err = Save(document, file, document_root::Of(documentFilePath), useBinaryFormat, useCbor);
+        file.flush();
+        return err;
     }
 #endif
 } // namespace gltf

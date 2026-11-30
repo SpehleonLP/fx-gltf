@@ -147,9 +147,4 @@ struct NodeArticulation
 
 }
 
-namespace std
-{
-std::string_view to_stringview(AGI::Articulations::Articulation::StageParameters::StageType type);
-}
-
 #endif // AGI_ARTICULATIONS_H
