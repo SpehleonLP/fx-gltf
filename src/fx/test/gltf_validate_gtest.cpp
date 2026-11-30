@@ -1045,13 +1045,13 @@ TEST(GltfValidate, LoadingASparseAccessorHoldsItsIndicesAndViews)
 	{
 		load_record record;
 		std::istringstream in(r.text);
-		EXPECT_FALSE(fx::gltf::LoadFromText(in, "", record)) << r.what;
+		EXPECT_FALSE(fx::gltf::LoadFromText(in, std::nullopt, record)) << r.what;
 		EXPECT_TRUE(Reports(record, r.path)) << r.what << ": " << FormatLoadRecord(record);
 	}
 
 	load_record record;
 	std::istringstream in(SparseText(kIndices13));
-	EXPECT_TRUE(fx::gltf::LoadFromText(in, "", record)) << FormatLoadRecord(record);
+	EXPECT_TRUE(fx::gltf::LoadFromText(in, std::nullopt, record)) << FormatLoadRecord(record);
 }
 
 // glTF 2.0 3.6.2.3: an accessor with no bufferView is zeros, so it loads.
@@ -1061,5 +1061,5 @@ TEST(GltfValidate, LoadingAnAccessorWithNoBufferViewPasses)
 	std::istringstream in(R"({"asset":{"version":"2.0"},
 		"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}],
 		"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]})");
-	EXPECT_TRUE(fx::gltf::LoadFromText(in, "", record)) << FormatLoadRecord(record);
+	EXPECT_TRUE(fx::gltf::LoadFromText(in, std::nullopt, record)) << FormatLoadRecord(record);
 }
