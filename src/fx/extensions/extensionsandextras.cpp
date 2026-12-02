@@ -636,7 +636,7 @@ bool ValidateIndices(fx::gltf::Document const& doc, fx::ExtensionsAndExtras cons
 	}
 
 	size_t counter = 0;
-	for(size_t i = 0; i < doc.meshes.size() && !ee.primitives.empty(); ++i)
+	for(size_t i = 0; i < doc.meshes.size(); ++i)
 	{
 		for(size_t k = 0; k < doc.meshes[i].primitives.size(); ++k, ++counter)
 		{
