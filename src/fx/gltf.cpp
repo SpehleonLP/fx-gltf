@@ -25,6 +25,7 @@
 #include "Schema/schema_cbor.h"
 #include "Schema/schema_json.h"
 #include "Support/load_record.h"
+#include "fs/fs.h"
 #define GLTF_SAVE 1
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || (defined(_HAS_CXX17) && _HAS_CXX17 == 1)
@@ -285,7 +286,6 @@ namespace gltf
 
 		std::optional<std::filesystem::path> LocateUriFile(document_root const& root, std::string_view uri, std::string & why)
 		{
-			namespace fs = std::filesystem;
 			std::string const shown(uri);
 			auto file = ResolveRelativeUri(root, uri);
 			if (!file)
