@@ -484,15 +484,12 @@ template <typename S, typename T>
 bool UnpackAll(char const* name, std::vector<S> const& doc, std::vector<T> & ee, load_record & record)
 {
 	bool ok = true;
+	ee.resize(doc.size());
 	for(size_t i = 0; i < doc.size(); ++i)
 	{
 		if(doc[i].extensionsAndExtras.empty())
 		{
 			continue;
-		}
-		if(ee.empty())
-		{
-			ee.resize(doc.size());
 		}
 		ok &= UnpackPair(doc[i].extensionsAndExtras, ee[i], record, { name, IndexSegment(i) });
 	}
@@ -815,31 +812,24 @@ bool fx::ExtensionsAndExtras::Unpack(fx::gltf::Document const& doc, load_record&
 	ok &= UnpackPair(doc.extensionsAndExtras, document, record, {});
 
 	// FLATTENED primitive scope (KHR_materials_variants) — see the matching Pack
-	// loop for the indexing invariant. Count all primitives (mesh-major/primitive-
-	// minor); only allocate the flattened vector if some primitive blob is non-
-	// empty (mirrors UnpackAll's lazy resize). Pack rebuilds the IDENTICAL
-	// traversal, so flattened index N always denotes the same primitive.
+	// loop for the indexing invariant: mesh-major, primitive-minor, so flattened
+	// index N always denotes the same primitive.
 	size_t total = 0;
-	bool   any   = false;
+	for(auto const& m : doc.meshes)
+	{
+		total += m.primitives.size();
+	}
+	primitives.resize(total);
+	size_t counter = 0;
 	for(auto const& m : doc.meshes)
 	{
 		for(auto const& p : m.primitives)
 		{
-			++total;
-			any |= !p.extensionsAndExtras.empty();
-		}
-	}
-	if(any)
-	{
-		primitives.resize(total);
-		size_t counter = 0;
-		for(auto const& m : doc.meshes)
-		{
-			for(auto const& p : m.primitives)
+			if(!p.extensionsAndExtras.empty())
 			{
 				ok &= UnpackPair(p.extensionsAndExtras, primitives[counter], record, { "primitives", IndexSegment(counter) });
-				++counter;
 			}
+			++counter;
 		}
 	}
 	return ValidateIndices(doc, *this, record) && ok;
