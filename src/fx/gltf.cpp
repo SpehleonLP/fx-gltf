@@ -294,7 +294,7 @@ namespace gltf
 				return std::nullopt;
 			}
 			std::error_code ec;
-			if (fs::is_regular_file(*file, ec))
+			if (fs::type(*file) == fs::FileType::File)
 			{
 				return file;
 			}
