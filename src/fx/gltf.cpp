@@ -293,24 +293,23 @@ namespace gltf
 				why = "uri '" + shown + "' is empty, absolute, names a scheme, or leaves '" + root.within().string() + "', what its document may read";
 				return std::nullopt;
 			}
-			std::error_code ec;
 			if (fs::type(*file) == fs::FileType::File)
 			{
 				return file;
 			}
 			fs::path const name = file->filename();
 			std::vector<fs::path> found;
-			// No directory symlink is followed: the default options leave them unentered.
-			for (fs::recursive_directory_iterator it(root.within(), fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+			// No directory symlink is followed: list_recursive never enters one. A walk that stops early
+			// leaves what it found, as a search that finds nothing does.
+			for (fs::entry const& e : fs::list_recursive(root.within(), fs::SkipDenied::Yes))
 			{
-				std::error_code entryEc;
-				if (it->path().filename() != name || !it->is_regular_file(entryEc))
+				if (e.name() != name || e.stat().type != fs::FileType::File)
 				{
 					continue;
 				}
-				if (IsBelow(it->path(), root.within()))
+				if (IsBelow(e.path(), root.within()))
 				{
-					found.push_back(it->path());
+					found.push_back(e.path());
 				}
 			}
 			if (found.size() == 1)
