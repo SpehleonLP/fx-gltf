@@ -402,6 +402,13 @@ break_row const kBreaks[] = {
 	{ "empty accessor past its view", "accessors/[13]", [](Document & doc) { doc.accessors[kTurns].count = 0; doc.accessors[kTurns].byteOffset = 97; } },
 	{ "stride puts the last element past the view", "accessors/[13]", [](Document & doc) { ViewOf(doc, kTurns).byteStride = 20; } },
 	{ "stride smaller than the element", "accessors/[13]", [](Document & doc) { ViewOf(doc, kTurns).byteStride = 8; } },
+	// RED IF TextureReference stops refusing a negative texCoord: the decode and the cook both read
+	// it as a UV set index, and the decode's AssignUvSlots would leave a textured role unplaced.
+	{ "negative texCoord", "materials/[0]/pbrMetallicRoughness/baseColorTexture/texCoord",
+		[](Document & doc) { doc.materials[0].pbrMetallicRoughness.baseColorTexture.texCoord = -1; } },
+	// RED IF Views() stops holding byteStride to 252: GetAttribute's 16-bit stride would then read
+	// other elements than the uint32 stride GltfModel binds and Accessors() checked.
+	{ "stride past glTF's 252", "bufferViews/[17]/byteStride", [](Document & doc) { doc.bufferViews[17].byteStride = 65548; } },
 	{ "unknown component type", "accessors/[13]/componentType", [](Document & doc) { doc.accessors[kTurns].componentType = CT(5127); } },
 	{ "no component type", "accessors/[13]/componentType", [](Document & doc) { doc.accessors[kTurns].componentType = CT::None; } },
 	{ "signed int component", "accessors/[13]/componentType", [](Document & doc) { doc.accessors[kTurns].componentType = CT::Int; } },
@@ -751,6 +758,18 @@ TEST(GltfValidate, EveryIndexUnpackDecodesIsInRangeOrItsSentinel)
 			EXPECT_EQ(Reports(record, row.path), !good) << value << "\n" << FormatLoadRecord(record);
 		}
 	}
+}
+
+// An extension's texture reference is held to the core reference's rule: its texCoord names a UV set.
+// RED IF MaterialTextures stops passing the reference to TextureReference.
+TEST(GltfValidate, AnExtensionTexturesNegativeTexCoordIsRefused)
+{
+	Document doc = Good();
+	MaterialScope(doc).extensions = SchemaRaw::Raw("%s", R"({"KHR_materials_specular":{"specularColorTexture":{"index":1,"texCoord":-1}}})");
+	load_record record;
+	fx::ExtensionsAndExtras ee;
+	EXPECT_FALSE(ee.Unpack(doc, record));
+	EXPECT_TRUE(Reports(record, "materials/[1]/extensions/KHR_materials_specular/specularColorTexture/texCoord")) << FormatLoadRecord(record);
 }
 
 // EXT_lights_image_based: each mip level of a specular map is a cube, so it names six images.

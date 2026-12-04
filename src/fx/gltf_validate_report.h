@@ -84,6 +84,18 @@ public:
 		}
 	}
 
+	// A material's reference to a texture: an index among the document's `textures` when set, and a
+	// texCoord naming a UV set, which glTF numbers from 0. Every reader of the reference (the decode,
+	// the cook's UV-pair and transform reads) takes texCoord as an index on this check.
+	void TextureReference(document_path const& at, Material::Texture const& texture, size_t textures)
+	{
+		Optional(at("index"), texture.index, textures, "textures");
+		if (texture.texCoord < 0)
+		{
+			Fail(at("texCoord"), std::format("{} names no UV set", texture.texCoord));
+		}
+	}
+
 	// Whether an accessor has the shape `wanted` names, which is what `has` says.
 	bool Shape(document_path const& at, Accessor const& accessor, bool has, char const* wanted)
 	{

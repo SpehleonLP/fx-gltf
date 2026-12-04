@@ -189,6 +189,10 @@ private:
 			{
 				m_report.Fail(at, std::format("ends at byte {} of buffer {}, which has {}", end, view.buffer, buffer->byteLength));
 			}
+			if (view.byteStride > BufferView::kMaxByteStride)
+			{
+				m_report.Fail(at("byteStride"), std::format("{} passes glTF's {}", view.byteStride, BufferView::kMaxByteStride));
+			}
 		}
 	}
 
@@ -714,20 +718,20 @@ private:
 
 void MaterialTextureIndices(std::span<Material const> materials, size_t textures, validation_report & report)
 {
-	auto const texture = [&](document_path const& parent, char const* key, int64_t index)
+	auto const texture = [&](document_path const& parent, char const* key, Material::Texture const& reference)
 	{
-		report.Optional(parent(key)("index"), index, textures, "textures");
+		report.TextureReference(parent(key), reference, textures);
 	};
 	for (size_t i = 0; i < materials.size(); ++i)
 	{
 		document_path const at = kDocumentRoot("materials", i);
 		document_path const pbr = at("pbrMetallicRoughness");
 		Material const& material = materials[i];
-		texture(at, "normalTexture", material.normalTexture.index);
-		texture(at, "occlusionTexture", material.occlusionTexture.index);
-		texture(at, "emissiveTexture", material.emissiveTexture.index);
-		texture(pbr, "baseColorTexture", material.pbrMetallicRoughness.baseColorTexture.index);
-		texture(pbr, "metallicRoughnessTexture", material.pbrMetallicRoughness.metallicRoughnessTexture.index);
+		texture(at, "normalTexture", material.normalTexture);
+		texture(at, "occlusionTexture", material.occlusionTexture);
+		texture(at, "emissiveTexture", material.emissiveTexture);
+		texture(pbr, "baseColorTexture", material.pbrMetallicRoughness.baseColorTexture);
+		texture(pbr, "metallicRoughnessTexture", material.pbrMetallicRoughness.metallicRoughnessTexture);
 	}
 }
 

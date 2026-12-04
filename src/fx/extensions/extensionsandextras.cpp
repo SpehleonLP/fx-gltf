@@ -560,28 +560,28 @@ void MaterialTextures(fx::gltf::validation_report & report, size_t i, Extensions
 	using fx::gltf::document_path;
 	document_path const material = fx::gltf::kDocumentRoot("materials", i);
 	document_path const at = material("extensions");
-	auto const texture = [&](document_path const& extension, char const* key, int32_t index)
+	auto const texture = [&](document_path const& extension, char const* key, fx::gltf::Material::Texture const& reference)
 	{
-		report.Optional(extension(key)("index"), index, textures, "textures");
+		report.TextureReference(extension(key), reference, textures);
 	};
-	texture(at("KHR_materials_pbrSpecularGlossiness"), "diffuseTexture", it.pbrSpecularGlossiness.diffuseTexture.index);
-	texture(at("KHR_materials_pbrSpecularGlossiness"), "specularGlossinessTexture", it.pbrSpecularGlossiness.specularGlossinessTexture.index);
-	texture(at("KHR_materials_clearcoat"), "clearcoatTexture", it.clearcoat.clearcoatTexture.index);
-	texture(at("KHR_materials_clearcoat"), "clearcoatRoughnessTexture", it.clearcoat.clearcoatRoughnessTexture.index);
-	texture(at("KHR_materials_clearcoat"), "clearcoatNormalTexture", it.clearcoat.clearcoatNormalTexture.index);
-	texture(at("KHR_materials_sheen"), "sheenColorTexture", it.sheen.sheenColorTexture.index);
-	texture(at("KHR_materials_sheen"), "sheenRoughnessTexture", it.sheen.sheenRoughnessTexture.index);
-	texture(at("KHR_materials_specular"), "specularTexture", it.specular.texture.index);
-	texture(at("KHR_materials_specular"), "specularColorTexture", it.specular.colorTexture.index);
-	texture(at("KHR_materials_anisotropy"), "anisotropyTexture", it.anisotropy.anisotropyTexture.index);
-	texture(at("KHR_materials_iridescence"), "iridescenceTexture", it.iridescence.iridescenceTexture.index);
-	texture(at("KHR_materials_iridescence"), "iridescenceThicknessTexture", it.iridescence.iridescenceThicknessTexture.index);
-	texture(at("KHR_materials_transmission"), "transmissionTexture", it.transmission.transmissionTexture.index);
-	texture(at("KHR_materials_volume"), "thicknessTexture", it.volume.thicknessTexture.index);
-	texture(at("KHR_materials_diffuse_transmission"), "diffuseTransmissionTexture", it.diffuseTransmission.diffuseTransmissionTexture.index);
-	texture(at("KHR_materials_diffuse_transmission"), "diffuseTransmissionColorTexture", it.diffuseTransmission.diffuseTransmissionColorTexture.index);
-	texture(at("KRE_materials_lobes")("sheen"), "colorTexture", it.lobes.sheen.legacyColorTexture.index);
-	texture(at("KRE_materials_lobes")("sheen"), "roughnessTexture", it.lobes.sheen.legacyRoughnessTexture.index);
+	texture(at("KHR_materials_pbrSpecularGlossiness"), "diffuseTexture", it.pbrSpecularGlossiness.diffuseTexture);
+	texture(at("KHR_materials_pbrSpecularGlossiness"), "specularGlossinessTexture", it.pbrSpecularGlossiness.specularGlossinessTexture);
+	texture(at("KHR_materials_clearcoat"), "clearcoatTexture", it.clearcoat.clearcoatTexture);
+	texture(at("KHR_materials_clearcoat"), "clearcoatRoughnessTexture", it.clearcoat.clearcoatRoughnessTexture);
+	texture(at("KHR_materials_clearcoat"), "clearcoatNormalTexture", it.clearcoat.clearcoatNormalTexture);
+	texture(at("KHR_materials_sheen"), "sheenColorTexture", it.sheen.sheenColorTexture);
+	texture(at("KHR_materials_sheen"), "sheenRoughnessTexture", it.sheen.sheenRoughnessTexture);
+	texture(at("KHR_materials_specular"), "specularTexture", it.specular.texture);
+	texture(at("KHR_materials_specular"), "specularColorTexture", it.specular.colorTexture);
+	texture(at("KHR_materials_anisotropy"), "anisotropyTexture", it.anisotropy.anisotropyTexture);
+	texture(at("KHR_materials_iridescence"), "iridescenceTexture", it.iridescence.iridescenceTexture);
+	texture(at("KHR_materials_iridescence"), "iridescenceThicknessTexture", it.iridescence.iridescenceThicknessTexture);
+	texture(at("KHR_materials_transmission"), "transmissionTexture", it.transmission.transmissionTexture);
+	texture(at("KHR_materials_volume"), "thicknessTexture", it.volume.thicknessTexture);
+	texture(at("KHR_materials_diffuse_transmission"), "diffuseTransmissionTexture", it.diffuseTransmission.diffuseTransmissionTexture);
+	texture(at("KHR_materials_diffuse_transmission"), "diffuseTransmissionColorTexture", it.diffuseTransmission.diffuseTransmissionColorTexture);
+	texture(at("KRE_materials_lobes")("sheen"), "colorTexture", it.lobes.sheen.legacyColorTexture);
+	texture(at("KRE_materials_lobes")("sheen"), "roughnessTexture", it.lobes.sheen.legacyRoughnessTexture);
 }
 
 // The image texture i's DDS extension names, either extension's, which the read has made one.

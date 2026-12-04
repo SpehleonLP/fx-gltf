@@ -431,6 +431,9 @@ namespace gltf
         uint32_t byteOffset{};
         uint32_t byteLength{};
         uint32_t byteStride{};
+        // glTF 2.0's bufferView.byteStride maximum, which Validate holds every view to. Readers
+        // narrow the stride on that bound; every GPU's vertex binding stride limit is above it.
+        static constexpr uint32_t kMaxByteStride = 252;
 
         TargetType target{ TargetType::None };
 
