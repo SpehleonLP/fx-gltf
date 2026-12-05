@@ -103,6 +103,7 @@ using fx::gltf::kMaterialNormalTextureSet;
 const Schema::Set unlitSet{ {}, &kDefault<unlit>, "KHR_materials_unlit", UnknownKeys::Ignore, IsEmpty<unlit>, MarkPresent<unlit> };
 
 static const Schema::Field k_pbrSpecularGlossinessFields[] = {
+	FX_FLOATS(pbrSpecularGlossiness, diffuseFactor, 4),
 	FX_STRUCT(pbrSpecularGlossiness, diffuseTexture, kMaterialTextureSet),
 	FX_FLOATS(pbrSpecularGlossiness, specularFactor, 3, .write_default = true),
 	FX_ROW(pbrSpecularGlossiness, glossinessFactor, Float),

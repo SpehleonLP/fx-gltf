@@ -409,6 +409,10 @@ break_row const kBreaks[] = {
 	// RED IF Views() stops holding byteStride to 252: GetAttribute's 16-bit stride would then read
 	// other elements than the uint32 stride GltfModel binds and Accessors() checked.
 	{ "stride past glTF's 252", "bufferViews/[17]/byteStride", [](Document & doc) { doc.bufferViews[17].byteStride = 65548; } },
+	// RED IF Names() stops refusing a NUL: the cook's name pool would write a name its own loader refuses.
+	{ "node name holds a NUL", "nodes/[1]/name", [](Document & doc) { doc.nodes[1].name = std::string("a\0b", 3); } },
+	{ "mesh name holds a NUL", "meshes/[1]/name", [](Document & doc) { doc.meshes[1].name = std::string("a\0b", 3); } },
+	{ "skin name holds a NUL", "skins/[1]/name", [](Document & doc) { doc.skins[1].name = std::string("a\0b", 3); } },
 	{ "unknown component type", "accessors/[13]/componentType", [](Document & doc) { doc.accessors[kTurns].componentType = CT(5127); } },
 	{ "no component type", "accessors/[13]/componentType", [](Document & doc) { doc.accessors[kTurns].componentType = CT::None; } },
 	{ "signed int component", "accessors/[13]/componentType", [](Document & doc) { doc.accessors[kTurns].componentType = CT::Int; } },

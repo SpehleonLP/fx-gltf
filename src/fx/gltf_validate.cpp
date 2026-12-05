@@ -359,6 +359,7 @@ public:
 	{
 		m_base.Run();
 		MaterialTextureIndices(m_doc.materials, m_doc.textures.size(), m_report);
+		Names();
 		Pairings();
 		Meshes();
 		Nodes();
@@ -370,6 +371,33 @@ public:
 
 private:
 	std::optional<uint32_t> Largest(size_t index) { return m_base.Largest(index); }
+
+	// Every reader of a name takes it as text that ends at its first NUL (the cook's name pool, file
+	// names, the script-facing strings), so a name with one in it reads as a different name than it was
+	// authored with and is refused where it enters.
+	template <typename T>
+	void NamesOf(char const* array, std::vector<T> const& items)
+	{
+		for (size_t i = 0; i < items.size(); ++i)
+		{
+			if (items[i].name.find('\0') != std::string::npos)
+			{
+				m_report.Fail(kDocumentRoot(array, i)("name"), "holds a NUL byte, which no name can");
+			}
+		}
+	}
+
+	void Names()
+	{
+		NamesOf("materials", m_doc.materials);
+		NamesOf("meshes", m_doc.meshes);
+		NamesOf("nodes", m_doc.nodes);
+		NamesOf("skins", m_doc.skins);
+		NamesOf("scenes", m_doc.scenes);
+		NamesOf("animations", m_doc.animations);
+		NamesOf("images", m_doc.images);
+		NamesOf("cameras", m_doc.cameras);
+	}
 
 	// A joint number is a place in the joints of whichever skin a node pairs the mesh with, so a mesh's
 	// are held against the smallest of them.
