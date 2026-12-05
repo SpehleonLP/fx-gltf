@@ -293,23 +293,24 @@ namespace gltf
 				why = "uri '" + shown + "' is empty, absolute, names a scheme, or leaves '" + root.within().string() + "', what its document may read";
 				return std::nullopt;
 			}
-			if (fs::type(*file) == fs::FileType::File)
+			if (fs::type(fs::path::from_std(*file)) == fs::FileType::File)
 			{
 				return file;
 			}
-			fs::path const name = file->filename();
-			std::vector<fs::path> found;
+			fs::path const name = fs::path::from_std(file->filename());
+			std::vector<std::filesystem::path> found;
 			// No directory symlink is followed: list_recursive never enters one. A walk that stops early
 			// leaves what it found, as a search that finds nothing does.
-			for (fs::entry const& e : fs::list_recursive(root.within(), fs::SkipDenied::Yes))
+			for (fs::entry const& e : fs::list_recursive(fs::path::from_std(root.within()), fs::SkipDenied::Yes))
 			{
 				if (e.name() != name || e.stat().type != fs::FileType::File)
 				{
 					continue;
 				}
-				if (IsBelow(e.path(), root.within()))
+				std::filesystem::path path = e.path().to_std();
+				if (IsBelow(path, root.within()))
 				{
-					found.push_back(e.path());
+					found.push_back(std::move(path));
 				}
 			}
 			if (found.size() == 1)
