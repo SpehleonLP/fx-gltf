@@ -11,12 +11,10 @@
 #include <cassert>
 #include <cmath>
 #include <cstring>
-#include <filesystem>
 #include <format>
 #include <fstream>
 #include <stdexcept>
 #include <string>
-#include <system_error>
 #include <unordered_map>
 #include <vector>
 
@@ -156,35 +154,39 @@ namespace gltf
 	// `..` is resolved and a symlink below the root that points out of it is outside the root, whether
 	// the uri names the file's path or only its name. weakly_canonical resolves what exists and keeps
 	// the rest lexical, so a file still to be written is judged by its directory.
-	static bool IsBelow(std::filesystem::path const& file, std::filesystem::path const& root)
+	static bool IsBelow(fs::path const& file, fs::path const& root)
 	{
-		std::error_code ec;
-		auto const f = std::filesystem::weakly_canonical(std::filesystem::absolute(file, ec), ec);
-		if (ec)
+		// fs asserts on an empty path, which std refused: an empty side holds nothing.
+		if (file.empty() || root.empty())
 		{
 			return false;
 		}
-		auto const r = std::filesystem::weakly_canonical(std::filesystem::absolute(root, ec), ec);
-		auto const relative = f.lexically_relative(r);
-		return !ec && !relative.empty() && *relative.begin() != "..";
+		fs::path f;
+		fs::path r;
+		if (fs::weakly_canonical(file, f) != fs::Error::None || fs::weakly_canonical(root, r) != fs::Error::None)
+		{
+			return false;
+		}
+		auto const relative = f.relative_to(r);
+		return !relative.empty() && relative.parts().front() != "..";
 	}
 
-	document_root document_root::Of(std::filesystem::path const& documentFilePath)
+	document_root document_root::Of(fs::path const& documentFilePath)
 	{
 		return Directory(documentFilePath.parent_path());
 	}
 
-	document_root document_root::Directory(std::filesystem::path const& directory)
+	document_root document_root::Directory(fs::path const& directory)
 	{
 		// A bare file name's directory part is empty: the document is in the working directory.
-		std::filesystem::path dir = directory.empty() ? std::filesystem::path(".") : directory;
-		return document_root(std::filesystem::path(dir), std::move(dir));
+		fs::path dir = directory.empty() ? fs::path(".") : directory;
+		return document_root(fs::path(dir), std::move(dir));
 	}
 
-	document_root document_root::Within(std::filesystem::path const& holder) const
+	document_root document_root::Within(fs::path const& holder) const
 	{
 		assert(IsBelow(_path, holder) && "Within names a directory that holds the document");
-		return document_root(std::filesystem::path(_path), std::filesystem::path(holder));
+		return document_root(fs::path(_path), fs::path(holder));
 	}
 
     namespace detail
@@ -267,16 +269,15 @@ namespace gltf
 			return decoded;
 		}
 
-		std::optional<std::filesystem::path> ResolveRelativeUri(document_root const& root, std::string_view uri)
+		std::optional<fs::path> ResolveRelativeUri(document_root const& root, std::string_view uri)
 		{
 			// The parse already took `data:` out, as an embedded resource.
 			if (uri.empty() || uri.front() == '/' || uri.front() == '\\' || HasUriScheme(uri))
 			{
 				return std::nullopt;
 			}
-			// glTF uris are UTF-8; a narrow std::string would be read in the locale's encoding.
-			std::u8string const utf8(reinterpret_cast<char8_t const*>(uri.data()), uri.size());
-			std::filesystem::path file = root.path() / std::filesystem::path(utf8);
+			// glTF uris are UTF-8, as fs::path is.
+			fs::path file = root.path() / fs::path(uri);
 			if (!IsBelow(file, root.within()))
 			{
 				return std::nullopt;
@@ -284,7 +285,7 @@ namespace gltf
 			return file;
 		}
 
-		std::optional<std::filesystem::path> LocateUriFile(document_root const& root, std::string_view uri, std::string & why)
+		std::optional<fs::path> LocateUriFile(document_root const& root, std::string_view uri, std::string & why)
 		{
 			std::string const shown(uri);
 			auto file = ResolveRelativeUri(root, uri);
@@ -293,24 +294,23 @@ namespace gltf
 				why = "uri '" + shown + "' is empty, absolute, names a scheme, or leaves '" + root.within().string() + "', what its document may read";
 				return std::nullopt;
 			}
-			if (fs::type(fs::path::from_std(*file)) == fs::FileType::File)
+			if (fs::type(*file) == fs::FileType::File)
 			{
 				return file;
 			}
-			fs::path const name = fs::path::from_std(file->filename());
-			std::vector<std::filesystem::path> found;
+			fs::path const name = file->filename();
+			std::vector<fs::path> found;
 			// No directory symlink is followed: list_recursive never enters one. A walk that stops early
 			// leaves what it found, as a search that finds nothing does.
-			for (fs::entry const& e : fs::list_recursive(fs::path::from_std(root.within()), fs::SkipDenied::Yes))
+			for (fs::entry const& e : fs::list_recursive(root.within(), fs::SkipDenied::Yes))
 			{
 				if (e.name() != name || e.stat().type != fs::FileType::File)
 				{
 					continue;
 				}
-				std::filesystem::path path = e.path().to_std();
-				if (IsBelow(path, root.within()))
+				if (IsBelow(e.path(), root.within()))
 				{
-					found.push_back(std::move(path));
+					found.push_back(e.path());
 				}
 			}
 			if (found.size() == 1)
@@ -327,7 +327,7 @@ namespace gltf
 			why += ", and " + std::to_string(found.size()) + " files '" + name.string() + "' are below '" + root.within().string() + "', so none is chosen:";
 			for (auto const& f : found)
 			{
-				why += " '" + f.lexically_relative(root.within()).string() + "'";
+				why += " '" + f.relative_to(root.within()).string() + "'";
 			}
 			return std::nullopt;
 		}
@@ -443,7 +443,7 @@ namespace gltf
 				Fail(record, path, "buffer " + why);
 				return false;
 			}
-			std::ifstream file(*filePath, std::ios::binary);
+			std::ifstream file(filePath->string(), std::ios::binary);
 			if (!file.good())
 			{
 				Fail(record, path, "buffer uri '" + buffer.uri + "' names no file it can open");
@@ -738,7 +738,7 @@ namespace gltf
 				Buffer const& buffer = buffers[externalBufferIndex];
 				if (!buffer.IsEmbeddedResource())
 				{
-					std::ofstream fileData(detail::ResolveRelativeUri(documentRoot, buffer.uri).value_or(std::filesystem::path()), std::ios::binary);
+					std::ofstream fileData(detail::ResolveRelativeUri(documentRoot, buffer.uri).value_or(fs::path()).string(), std::ios::binary);
 					if (!fileData.good())
 					{
 						return JsonError{ .file = documentFilePath, .what = "cannot write buffers[" + std::to_string(externalBufferIndex) + "].uri '" + buffer.uri + "'" };
@@ -838,16 +838,16 @@ namespace gltf
 		return LoadGlb(std::move(*binary), root, root ? root->path().string() : std::string(), record, false, readQuotas);
 	}
 
-	std::optional<Document> Load(std::filesystem::path const& documentFilePath, load_record & record)
+	std::optional<Document> Load(fs::path const& documentFilePath, load_record & record)
 	{
 		return Load(documentFilePath, document_root::Of(documentFilePath), record);
 	}
 
-	std::optional<Document> Load(std::filesystem::path const& documentFilePath, document_root const& root, load_record & record)
+	std::optional<Document> Load(fs::path const& documentFilePath, document_root const& root, load_record & record)
 	{
 		uint32_t magic = 0;
 		{
-			std::ifstream stream(documentFilePath, std::ios::binary);
+			std::ifstream stream(documentFilePath.string(), std::ios::binary);
 			stream.read(reinterpret_cast<char *>(&magic), sizeof magic);
 		}
 		// Both binary framings: a cooked .lf_glb carries the CBOR magic.
@@ -927,7 +927,7 @@ namespace gltf
 			Buffer const & buffer = document.buffers[externalBufferIndex];
 			if (!buffer.IsEmbeddedResource())
 			{
-				std::ofstream fileData(detail::ResolveRelativeUri(root, buffer.uri).value_or(std::filesystem::path()), std::ios::binary);
+				std::ofstream fileData(detail::ResolveRelativeUri(root, buffer.uri).value_or(fs::path()).string(), std::ios::binary);
 				if (!fileData.good())
 				{
 					return JsonError{.file=root.path().string(),.what="cannot write buffers[" + std::to_string(externalBufferIndex) + "].uri '" + buffer.uri + "'"};

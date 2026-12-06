@@ -3,7 +3,8 @@
 #include "fx/gltf.h"
 #include "Support/load_record.h"
 #include <gtest/gtest.h>
-#include <filesystem>
+#include "fs/fs.h"
+#include "fs/testing.h"
 #include <fstream>
 #include <optional>
 #include <sstream>
@@ -121,7 +122,6 @@ TEST(UriReference, SchemesFollowRfc3986)
 // a scheme other than data: is refused. The parse of the document fails; nothing is read.
 TEST(BufferUri, DotDotAndSchemesFollowTheImageRule)
 {
-	namespace fs = std::filesystem;
 	// The pid keeps two processes (two worktrees running the suite at once) off each other's fixture.
 #if defined(_WIN32)
 	long const pid = long(_getpid());
@@ -129,17 +129,16 @@ TEST(BufferUri, DotDotAndSchemesFollowTheImageRule)
 	long const pid = long(::getpid());
 #endif
 	fs::path const root = fs::path(::testing::TempDir()) / ("fx_buffer_uri_dotdot_" + std::to_string(pid));
-	std::error_code ec;
-	fs::remove_all(root, ec);
-	fs::create_directories(root / "model", ec);
+	(void)fs::remove_all(root);
+	(void)fs::make_directories(root / "model");
 	{
-		std::ofstream(root / "shared.bin", std::ios::binary) << "ABCD";
+		std::ofstream((root / "shared.bin").string(), std::ios::binary) << "ABCD";
 	}
 #if !defined(_WIN32)
 	{
 		// A scheme-led reference ("c:") whose naive join is a real file: only the scheme check
 		// keeps it from being opened.
-		std::ofstream(root / "model" / "c:shared.bin", std::ios::binary) << "ABCD";
+		std::ofstream((root / "model" / "c:shared.bin").string(), std::ios::binary) << "ABCD";
 	}
 #endif
 	auto const load = [&](std::string const& uri) {
@@ -158,7 +157,7 @@ TEST(BufferUri, DotDotAndSchemesFollowTheImageRule)
 	EXPECT_FALSE(load("file:///etc/hostname").first.has_value());
 	EXPECT_FALSE(load("C:/shared.bin").first.has_value());
 	EXPECT_FALSE(load("c:shared.bin").first.has_value()) << "scheme 'c', not the file beside the document";
-	fs::remove_all(root, ec);
+	(void)fs::remove_all(root);
 }
 
 // A package document reads what its package holds and nothing above it (owner 11-29).
@@ -168,7 +167,6 @@ TEST(BufferUri, DotDotAndSchemesFollowTheImageRule)
 // inside the package is refused.
 TEST(BufferUri, APackageDocumentReadsNothingAboveItsPackage)
 {
-	namespace fs = std::filesystem;
 #if defined(_WIN32)
 	long const pid = long(_getpid());
 #else
@@ -176,18 +174,17 @@ TEST(BufferUri, APackageDocumentReadsNothingAboveItsPackage)
 #endif
 	fs::path const base = fs::path(::testing::TempDir()) / ("fx_buffer_uri_confine_" + std::to_string(pid));
 	fs::path const pkg = base / "pkg";
-	std::error_code ec;
-	fs::remove_all(base, ec);
-	fs::create_directories(pkg / "models", ec);
-	fs::create_directories(pkg / "buffers", ec);
+	(void)fs::remove_all(base);
+	(void)fs::make_directories(pkg / "models");
+	(void)fs::make_directories(pkg / "buffers");
 	auto const document = [](char const* uri) {
 		return std::string(R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":")") + uri + R"("}]})";
 	};
 	{
-		std::ofstream(base / "x.bin", std::ios::binary) << "ZZZZ";
-		std::ofstream(pkg / "buffers" / "in.bin", std::ios::binary) << "ABCD";
-		std::ofstream(pkg / "models" / "out.gltf", std::ios::binary) << document("../../x.bin");
-		std::ofstream(pkg / "models" / "in.gltf", std::ios::binary) << document("../buffers/in.bin");
+		std::ofstream((base / "x.bin").string(), std::ios::binary) << "ZZZZ";
+		std::ofstream((pkg / "buffers" / "in.bin").string(), std::ios::binary) << "ABCD";
+		std::ofstream((pkg / "models" / "out.gltf").string(), std::ios::binary) << document("../../x.bin");
+		std::ofstream((pkg / "models" / "in.gltf").string(), std::ios::binary) << document("../buffers/in.bin");
 	}
 
 	load_record outRecord;
@@ -206,31 +203,29 @@ TEST(BufferUri, APackageDocumentReadsNothingAboveItsPackage)
 	// A file opened by itself, with no package named, reaches no sibling folder.
 	load_record aloneRecord;
 	EXPECT_FALSE(fx::gltf::LoadFromText((pkg / "models" / "in.gltf").string(), aloneRecord).has_value());
-	fs::remove_all(base, ec);
+	(void)fs::remove_all(base);
 }
 
 // A buffer whose uri names no file at its path is found by file name below the package (owner 11-29).
 // RED IF: "in.bin", which lives at <pkg>/buffers/in.bin, is refused from <pkg>/models.
 TEST(BufferUri, AMissingBufferIsFoundByNameInsideItsPackage)
 {
-	namespace fs = std::filesystem;
 #if defined(_WIN32)
 	long const pid = long(_getpid());
 #else
 	long const pid = long(::getpid());
 #endif
 	fs::path const pkg = fs::path(::testing::TempDir()) / ("fx_buffer_uri_search_" + std::to_string(pid));
-	std::error_code ec;
-	fs::remove_all(pkg, ec);
-	fs::create_directories(pkg / "models", ec);
-	fs::create_directories(pkg / "buffers", ec);
-	std::ofstream(pkg / "buffers" / "in.bin", std::ios::binary) << "ABCD";
+	(void)fs::remove_all(pkg);
+	(void)fs::make_directories(pkg / "models");
+	(void)fs::make_directories(pkg / "buffers");
+	std::ofstream((pkg / "buffers" / "in.bin").string(), std::ios::binary) << "ABCD";
 	std::istringstream json(R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"in.bin"}]})");
 	load_record record;
 	auto const doc = fx::gltf::LoadFromText(json, fx::gltf::document_root::Directory(pkg / "models").Within(pkg), record);
 	ASSERT_TRUE(doc.has_value()) << FormatLoadRecord(record);
 	EXPECT_EQ(doc->buffers[0].data[0], 'A');
-	fs::remove_all(pkg, ec);
+	(void)fs::remove_all(pkg);
 }
 
 // A document opened by a bare file name ("model.gltf", no directory part) lives in the working
@@ -238,24 +233,22 @@ TEST(BufferUri, AMissingBufferIsFoundByNameInsideItsPackage)
 // RED IF: the empty directory part becomes a root that reaches nothing, so the buffer is refused.
 TEST(BufferUri, ABareFileNameReadsBesideItInTheWorkingDirectory)
 {
-	namespace fs = std::filesystem;
 #if defined(_WIN32)
 	long const pid = long(_getpid());
 #else
 	long const pid = long(::getpid());
 #endif
 	fs::path const dir = fs::path(::testing::TempDir()) / ("fx_buffer_uri_bare_" + std::to_string(pid));
-	std::error_code ec;
-	fs::remove_all(dir, ec);
-	fs::create_directories(dir, ec);
-	std::ofstream(dir / "b.bin", std::ios::binary) << "ABCD";
-	std::ofstream(dir / "model.gltf", std::ios::binary) << R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"b.bin"}]})";
-	fs::path const saved = fs::current_path();
-	fs::current_path(dir);
+	(void)fs::remove_all(dir);
+	(void)fs::make_directories(dir);
+	std::ofstream((dir / "b.bin").string(), std::ios::binary) << "ABCD";
+	std::ofstream((dir / "model.gltf").string(), std::ios::binary) << R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"b.bin"}]})";
+	fs::path const saved = fs::current_directory();
+	ASSERT_EQ(fs::set_current_directory(dir), fs::Error::None);
 	load_record record;
 	auto const doc = fx::gltf::LoadFromText("model.gltf", record);
-	fs::current_path(saved);
+	EXPECT_EQ(fs::set_current_directory(saved), fs::Error::None);
 	ASSERT_TRUE(doc.has_value()) << FormatLoadRecord(record);
 	EXPECT_EQ(doc->buffers[0].data[0], 'A');
-	fs::remove_all(dir, ec);
+	(void)fs::remove_all(dir);
 }
