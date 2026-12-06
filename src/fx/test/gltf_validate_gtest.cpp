@@ -11,7 +11,8 @@
 #include <algorithm>
 #include <climits>
 #include <cstring>
-#include <filesystem>
+#include "fs/fs.h"
+#include "fs/testing.h"
 #include <fstream>
 #include <functional>
 #include <span>
@@ -883,20 +884,19 @@ std::string Glb(std::string const& chunks)
 class GltfLoad : public ::testing::Test
 {
 protected:
-	std::filesystem::path dir;
+	fs::path dir;
 	load_record record;
 
 	void SetUp() override
 	{
 		auto const* info = ::testing::UnitTest::GetInstance()->current_test_info();
-		dir = std::filesystem::temp_directory_path() / ("gltf_load_" + std::string(info->name()) + "_" + std::to_string(getpid()));
-		std::filesystem::create_directories(dir);
+		dir = fs::temp_directory() / ("gltf_load_" + std::string(info->name()) + "_" + std::to_string(getpid()));
+		ASSERT_EQ(fs::make_directories(dir), fs::Error::None);
 	}
 
 	void TearDown() override
 	{
-		std::error_code ec;
-		std::filesystem::remove_all(dir, ec);
+		(void)fs::remove_all(dir);
 	}
 
 	std::string Write(char const* name, std::string const& bytes)

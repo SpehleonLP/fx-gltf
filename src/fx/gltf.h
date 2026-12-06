@@ -18,8 +18,7 @@
 #include <string_view>
 #include <vector>
 #include <cmath>
-#include <filesystem>
-
+#include "fs/path.h"
 #include "raw_extras.h"
 #define GLTF_SAVE 1
 
@@ -134,20 +133,20 @@ namespace gltf
 	class document_root
 	{
 	public:
-		static document_root Of(std::filesystem::path const& documentFilePath);
-		static document_root Directory(std::filesystem::path const& directory);
+		static document_root Of(fs::path const& documentFilePath);
+		static document_root Directory(fs::path const& directory);
 
 		// The same directory, reaching anything below `holder`, which contains it.
-		document_root Within(std::filesystem::path const& holder) const;
+		document_root Within(fs::path const& holder) const;
 
-		std::filesystem::path const& path() const { return _path; }
-		std::filesystem::path const& within() const { return _within; }
+		fs::path const& path() const { return _path; }
+		fs::path const& within() const { return _within; }
 
 	private:
-		document_root(std::filesystem::path&& path, std::filesystem::path&& within) : _path(std::move(path)), _within(std::move(within)) {}
+		document_root(fs::path&& path, fs::path&& within) : _path(std::move(path)), _within(std::move(within)) {}
 
-		std::filesystem::path _path;
-		std::filesystem::path _within;
+		fs::path _path;
+		fs::path _within;
 	};
 
 	namespace detail
@@ -156,7 +155,7 @@ namespace gltf
 		// reference, the UTF-8 text the parse decoded, names the file below root.path(). nullopt for
 		// an empty uri, an absolute path, a scheme, or a reference whose real path (`..` and symlinks
 		// resolved) leaves root.within().
-		std::optional<std::filesystem::path> ResolveRelativeUri(document_root const& root, std::string_view uri);
+		std::optional<fs::path> ResolveRelativeUri(document_root const& root, std::string_view uri);
 
 		// The file a uri reads (owner 11-29): ResolveRelativeUri's file when one is there; else the one
 		// regular file of that file name in the subdirectories of root.within(), for every document,
@@ -164,7 +163,7 @@ namespace gltf
 		// 11-29). The search enters no directory symlink, and a file is judged as the direct hit is, by
 		// its real path. nullopt, with `why` naming the uri (and every candidate, when there are
 		// several), when the uri is refused or no single file answers it.
-		std::optional<std::filesystem::path> LocateUriFile(document_root const& root, std::string_view uri, std::string & why);
+		std::optional<fs::path> LocateUriFile(document_root const& root, std::string_view uri, std::string & why);
 
 		// glTF 2.0 URIs are percent-encoded (RFC 3986 §2.1). nullopt on a '%' not followed by two
 		// hex digits: the parse refuses such a uri rather than reading past it.
@@ -745,10 +744,10 @@ namespace gltf
 	
 	// A document that passes Validate (gltf_validate.h), or none and at least one Error in the record.
 	// With buffers skipped the document holds no bytes, and nothing about them has been checked.
-	[[nodiscard]] std::optional<Document> Load(std::filesystem::path const& documentFilePath, load_record & record);
+	[[nodiscard]] std::optional<Document> Load(fs::path const& documentFilePath, load_record & record);
 	// The file overloads with a root read the document's file, its uris reaching what root allows (a
 	// package that holds the file). The overloads without one use document_root::Of(documentFilePath).
-	[[nodiscard]] std::optional<Document> Load(std::filesystem::path const& documentFilePath, document_root const& root, load_record & record);
+	[[nodiscard]] std::optional<Document> Load(fs::path const& documentFilePath, document_root const& root, load_record & record);
 	[[nodiscard]] std::optional<Document> LoadFromText(std::string const& documentFilePath, document_root const& root, load_record & record, bool skip_buffers = false, ReadQuotas const& readQuotas = {});
 	[[nodiscard]] std::optional<Document> LoadFromBinary(std::string const& documentFilePath, document_root const& root, load_record & record, bool skip_buffers = false, ReadQuotas const& readQuotas = {});
 	[[nodiscard]] std::optional<Document> LoadFromText(std::istream & input, std::optional<document_root> const& root, load_record & record, ReadQuotas const& readQuotas = {});
